@@ -1,0 +1,224 @@
+---
+# Installs and registers Splunk Universal Forwarders across Linux, Windows, and macOS lab hosts.
+# All forwarder packages travel in the offline release bundle (vendor/splunk/); lab hosts never need S3.
+#
+# Usage (on the RHEL management server):
+#   ansible-playbook -i /etc/splunk-lab/inventory/hosts.yml playbooks/forwarders.yml --check --diff --ask-vault-pass
+#   ansible-playbook -i /etc/splunk-lab/inventory/hosts.yml playbooks/forwarders.yml --ask-vault-pass
+
+- name: Preflight - verify Universal Forwarder secrets and package pins
+  hosts: management_server
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  gather_facts: false
+  tasks:
+    - name: Core forwarder secrets are loaded
+      ansible.builtin.assert:
+        that:
+          - vault_splunk_admin_password is defined
+          - vault_splunk_admin_password != "CHANGE_ME"
+          - vault_ds_pass4symmkey != "CHANGE_ME"
+        fail_msg: "Fill in {{ splunk_lab_secrets_file }} before deploying Universal Forwarders."
+
+    - name: Linux UF .tgz package is pinned when uf_linux hosts exist
+      ansible.builtin.assert:
+        that:
+          - uf_version | length > 0
+          - uf_linux_package | length > 0
+          - uf_linux_package is match('.*\.tgz$')
+        fail_msg: "Pin uf_version and a Linux .tgz uf_linux_package in versions.yml."
+      when: (groups['uf_linux'] | default([]) | length) > 0
+
+    - name: Windows UF .msi package is pinned when uf_windows hosts exist
+      ansible.builtin.assert:
+        that:
+          - uf_version | length > 0
+          - uf_windows_package | length > 0
+          - uf_windows_package is match('.*\.msi$')
+        fail_msg: "Pin uf_version and a Windows .msi uf_windows_package in versions.yml."
+      when: (groups['uf_windows'] | default([]) | length) > 0
+
+    - name: macOS UF package is pinned when uf_macos hosts exist
+      ansible.builtin.assert:
+        that:
+          - uf_version | length > 0
+          - uf_macos_package | length > 0
+        fail_msg: "Pin uf_version and uf_macos_package in versions.yml."
+      when: (groups['uf_macos'] | default([]) | length) > 0
+
+- name: "1. Linux Universal Forwarders - install via ansible-role-for-splunk"
+  hosts: uf_linux
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: uf
+    splunk_package_version: "{{ uf_version }}"
+    clientName: "{{ uf_client_name | default('linux_uf') }}"
+  tasks:
+    - name: Install and start Linux Universal Forwarder
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
+
+    - name: Register Linux Universal Forwarder with deployment server
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_deploymentclient.yml
+
+- name: "2. Windows Universal Forwarders - install MSI and register with deployment server"
+  hosts: uf_windows
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    uf_win_stage_dir: 'C:\Windows\Temp\splunk-lab'
+    uf_win_home: 'C:\Program Files\SplunkUniversalForwarder'
+  tasks:
+    - name: Ensure Windows staging directory exists
+      ansible.windows.win_file:
+        path: "{{ uf_win_stage_dir }}"
+        state: directory
+
+    - name: Copy Universal Forwarder MSI from release bundle
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../vendor/splunk/{{ uf_windows_package }}"
+        dest: "{{ uf_win_stage_dir }}\\{{ uf_windows_package }}"
+
+    - name: Install Splunk Universal Forwarder MSI
+      ansible.windows.win_package:
+        path: "{{ uf_win_stage_dir }}\\{{ uf_windows_package }}"
+        arguments: >-
+          AGREETOLICENSE=Yes
+          DEPLOYMENT_SERVER="{{ deployment_server_host }}:{{ splunk_mgmt_port }}"
+          SPLUNKUSERNAME="{{ splunk_admin_user }}"
+          SPLUNKPASSWORD="{{ vault_splunk_admin_password }}"
+          SERVICESTARTTYPE=auto
+          LAUNCHSPLUNK=1
+          /quiet
+        state: present
+      no_log: true
+
+    - name: Ensure bootstrap deploymentclient app directory exists on Windows UF
+      ansible.windows.win_file:
+        path: "{{ uf_win_home }}\\etc\\apps\\org_all_deploymentclient\\default"
+        state: directory
+
+    - name: Deploy bootstrap app.conf on Windows UF
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../bootstrap/org_all_deploymentclient/default/app.conf"
+        dest: "{{ uf_win_home }}\\etc\\apps\\org_all_deploymentclient\\default\\app.conf"
+
+    - name: Render deploymentclient.conf pointing at inventory deployment server
+      ansible.windows.win_template:
+        src: "{{ playbook_dir }}/templates/deploymentclient.conf.j2"
+        dest: "{{ uf_win_home }}\\etc\\apps\\org_all_deploymentclient\\default\\deploymentclient.conf"
+      notify: Restart Windows SplunkForwarder
+
+    - name: Configure matching deployment pass4SymmKey on Windows UF
+      ansible.windows.win_powershell:
+        script: |
+          $conf = "{{ uf_win_home }}\etc\system\local\server.conf"
+          $dir = Split-Path -Parent $conf
+          if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+          $content = if (Test-Path $conf) { Get-Content $conf -Raw } else { "" }
+          if ($content -notmatch '(?m)^\[deployment\]') {
+              Add-Content -Path $conf -Value "`r`n[deployment]`r`npass4SymmKey = {{ vault_ds_pass4symmkey }}"
+              $Ansible.Changed = $true
+          } else {
+              $Ansible.Changed = $false
+          }
+      no_log: true
+      notify: Restart Windows SplunkForwarder
+  handlers:
+    - name: Restart Windows SplunkForwarder
+      ansible.windows.win_service:
+        name: SplunkForwarder
+        state: restarted
+
+- name: "3. macOS Universal Forwarders - unpack .tgz and register with deployment server"
+  hosts: uf_macos
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  become: true
+  vars:
+    uf_mac_home: /Applications/SplunkForwarder
+  tasks:
+    - name: Check if macOS Universal Forwarder is already installed
+      ansible.builtin.stat:
+        path: "{{ uf_mac_home }}/bin/splunk"
+      register: mac_uf_bin
+
+    - name: Assert macOS UF package is a .tgz archive for unattended install
+      ansible.builtin.assert:
+        that:
+          - uf_macos_package is match('.*\.tgz$')
+        fail_msg: "Unattended macOS UF install requires the .tgz macOS package in versions.yml."
+      when: not mac_uf_bin.stat.exists
+
+    - name: Unarchive macOS Universal Forwarder into /Applications
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/../vendor/splunk/{{ uf_macos_package }}"
+        dest: /Applications
+      when: not mac_uf_bin.stat.exists
+
+    - name: Create admin user-seed.conf on fresh macOS UF
+      ansible.builtin.copy:
+        dest: "{{ uf_mac_home }}/etc/system/local/user-seed.conf"
+        mode: "0600"
+        content: |
+          [user_info]
+          USERNAME = {{ splunk_admin_user }}
+          PASSWORD = {{ vault_splunk_admin_password }}
+      no_log: true
+      when: not mac_uf_bin.stat.exists
+
+    - name: Ensure bootstrap deploymentclient app directory exists on macOS UF
+      ansible.builtin.file:
+        path: "{{ uf_mac_home }}/etc/apps/org_all_deploymentclient/default"
+        state: directory
+        mode: "0755"
+
+    - name: Copy bootstrap app.conf on macOS UF
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../bootstrap/org_all_deploymentclient/default/app.conf"
+        dest: "{{ uf_mac_home }}/etc/apps/org_all_deploymentclient/default/app.conf"
+        mode: "0644"
+
+    - name: Render deploymentclient.conf on macOS UF
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/deploymentclient.conf.j2"
+        dest: "{{ uf_mac_home }}/etc/apps/org_all_deploymentclient/default/deploymentclient.conf"
+        mode: "0644"
+      notify: Restart macOS SplunkForwarder
+
+    - name: Configure matching deployment pass4SymmKey on macOS UF
+      community.general.ini_file:
+        path: "{{ uf_mac_home }}/etc/system/local/server.conf"
+        section: deployment
+        option: pass4SymmKey
+        value: "{{ vault_ds_pass4symmkey }}"
+        mode: "0600"
+      no_log: true
+      when: not mac_uf_bin.stat.exists
+      notify: Restart macOS SplunkForwarder
+
+    - name: Accept license and start macOS Universal Forwarder on fresh install
+      ansible.builtin.command: >-
+        {{ uf_mac_home }}/bin/splunk start --accept-license --answer-yes --no-prompt
+      when: not mac_uf_bin.stat.exists
+      changed_when: true
+
+    - name: Enable boot-start on macOS Universal Forwarder
+      ansible.builtin.command: >-
+        {{ uf_mac_home }}/bin/splunk enable boot-start --answer-yes --no-prompt
+      when: not mac_uf_bin.stat.exists
+      changed_when: true
+  handlers:
+    - name: Restart macOS SplunkForwarder
+      ansible.builtin.command: "{{ uf_mac_home }}/bin/splunk restart"
+      changed_when: true

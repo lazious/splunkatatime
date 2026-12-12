@@ -1,0 +1,13 @@
+# Rendered dynamically from Ansible inventory (groups['indexers']) by playbooks/deliver-apps.yml
+# for non-indexer Splunk Enterprise servers (mgmt01, cm01, sh01, etc.).
+[indexAndForward]
+index = false
+
+[tcpout]
+defaultGroup = primary_indexers
+forwardedindex.filter.disable = true
+indexAndForward = false
+
+[tcpout:primary_indexers]
+server = {{ groups['indexers'] | map('regex_replace', '$', ':' ~ (splunk_receiving_port | string)) | join(', ') }}
+useACK = true

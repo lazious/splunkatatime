@@ -1,0 +1,67 @@
+# Shared defaults loaded automatically by Ansible even when using an external inventory
+# (-i /etc/splunk-lab/inventory/hosts.yml).
+# Secrets never live in this repo: they stay on the management server in splunk_lab_secrets_file
+# (template: docs/secrets.example.yml). AWS-specific overrides live in
+# /etc/splunk-lab/inventory/group_vars/all/env.yml (template: docs/env.example.yml).
+---
+splunk_lab_secrets_file: /etc/splunk-lab/vault.yml
+
+splunk_home: /opt/splunk
+splunk_uf_home: /opt/splunkforwarder
+splunk_os_user: splunk
+splunk_admin_user: admin
+splunk_lm_license_group: Trial
+splunk_systemd_service: Splunkd
+splunk_uf_systemd_service: SplunkForwarder
+
+# Addresses derived from the inventory, so they never drift from it
+license_manager_uri: "https://{{ groups['license_manager'][0] }}:8089"
+cluster_manager_uri: "https://{{ groups['cluster_manager'][0] }}:8089"
+deployment_server_host: "{{ groups['deployment_server'][0] }}"
+shc_deployer_uri: >-
+  {{ ('https://' ~ groups['shc_deployer'][0] ~ ':8089')
+     if (groups['shc_deployer'] | default([]) | length > 0) else '' }}
+
+# Indexer cluster
+indexer_cluster_label: lab_idxc
+replication_factor: 2
+search_factor: 2
+
+# Search head cluster (used automatically when shc_deployer + 3 search_heads are present)
+shc_label: lab_shc
+shc_replication_factor: 2
+
+# Ports (must match the AWS security groups in docs/STACK_SPEC.md)
+splunk_mgmt_port: 8089
+splunk_web_port: 8000
+splunk_receiving_port: 9997
+splunk_replication_port: 9887
+splunk_kvstore_port: 8191
+
+# Mapping to splunk/ansible-role-for-splunk (v2.2.0)
+splunk_install_path: /opt
+splunk_nix_user: "{{ splunk_os_user }}"
+splunk_nix_group: "{{ splunk_os_user }}"
+splunkd_port: "{{ splunk_mgmt_port }}"
+splunk_mgmt_uri: "{{ inventory_hostname }}"
+splunk_admin_username: "{{ splunk_admin_user }}"
+splunk_admin_password: "{{ vault_splunk_admin_password }}"
+splunk_uri_lm: "{{ license_manager_uri }}"
+splunk_uri_cm: "{{ cluster_manager_uri }}"
+splunk_uri_ds: "{{ deployment_server_host }}:{{ splunk_mgmt_port }}"
+splunk_general_key: "{{ vault_idxc_pass4symmkey }}"
+splunk_idxc_label: "{{ indexer_cluster_label }}"
+splunk_idxc_rf: "{{ replication_factor }}"
+splunk_idxc_sf: "{{ search_factor }}"
+splunk_idxc_rep_port: "{{ splunk_replication_port }}"
+splunk_idxc_key: "{{ vault_idxc_pass4symmkey }}"
+splunk_shc_label: "{{ shc_label }}"
+splunk_shc_rf: "{{ shc_replication_factor }}"
+splunk_shc_deployer: "{{ groups['shc_deployer'][0] | default('') }}"
+splunk_shc_target_group: search_heads
+splunk_shc_key: "{{ vault_shc_pass4symmkey | default('') }}"
+splunk_ds_key: "{{ vault_ds_pass4symmkey }}"
+splunk_download_local: true
+splunk_package_path: /tmp
+splunk_package_url_full: "file://{{ playbook_dir }}/../vendor/splunk/{{ splunk_package }}"
+splunk_package_url_uf: "file://{{ playbook_dir }}/../vendor/splunk/{{ uf_linux_package }}"

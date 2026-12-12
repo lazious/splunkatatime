@@ -1,0 +1,7 @@
+# Rendered dynamically from Ansible inventory (groups['indexers']) by playbooks/deliver-apps.yml.
+[tcpout]
+defaultGroup = primary_indexers
+
+[tcpout:primary_indexers]
+server = {{ groups['indexers'] | map('regex_replace', '$', ':' ~ (splunk_receiving_port | string)) | join(', ') }}
+useACK = true

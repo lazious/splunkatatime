@@ -1,0 +1,42 @@
+# Pinned versions and vendor files. The ONLY place versions are chosen.
+# Every engineer runs `./lab vendor` to get byte-identical files (checked by SHA-256).
+# build-bundle.sh refuses to build while any value below is empty (except *_url).
+# Keep this file flat (key: value) so scripts can read it without extra tools.
+
+release_name: splunk-lab
+
+# Target platform. The management server and all Splunk servers run this.
+rhel_major_version: "9"
+
+# Splunk Enterprise (all Splunk servers) - Linux x86_64 .tgz tarball from splunk.com
+# (ansible-role-for-splunk installs via unarchive and requires .tgz, not .rpm)
+splunk_enterprise_version: ""
+splunk_package: ""            # .tgz file name inside vendor/splunk/
+splunk_package_sha256: ""
+splunk_package_url: ""        # optional: direct download link from splunk.com
+
+# Universal Forwarder - one package per OS among the lab hosts
+uf_version: ""
+uf_linux_package: ""          # .tgz, linux-amd64 / Linux-x86_64 (required by ansible-role-for-splunk)
+uf_linux_package_sha256: ""
+uf_linux_package_url: ""
+uf_windows_package: ""        # .msi, x64
+uf_windows_package_sha256: ""
+uf_windows_package_url: ""
+uf_macos_package: ""          # .tgz or .dmg, macOS universal/arm64/x86_64
+uf_macos_package_sha256: ""
+uf_macos_package_url: ""
+
+# Ansible role used to install and cluster Splunk (splunk/ansible-role-for-splunk)
+splunk_role_ref: "750c0714d87999046de75d7c70e45714d1ea6f64"  # tag v2.2.0 (2026-06-16)
+splunk_role_archive: "ansible-role-for-splunk-v2.2.0.tar"
+
+# Ansible collections the role and playbooks need are pinned in
+# collections/requirements.yml, with their checksums in collections/SHA256SUMS.
+
+# Ansible itself is NOT bundled: the management server installs ansible-core
+# from the Red Hat repositories (dnf install ansible-core). The Mac's .venv is
+# pinned to the same version (requirements-dev.txt) so validation matches the lab.
+# 2.14.18 is the RHEL 9 version assumed until confirmed with `ansible --version`
+# on the management server.
+ansible_core_version: "2.14.18"

@@ -1,0 +1,27 @@
+# Large or downloaded artifacts: tracked by versions.yml / apps-manifest.yml, not by Git
+vendor/splunk/
+vendor/apps/
+vendor/ansible/
+vendor/wheels/
+dist/
+.venv/
+
+# Never commit an unencrypted secrets file (validate.sh also checks)
+*.vault-pass
+.vault_pass*
+
+.DS_Store
+*.retry
+__pycache__/
+*.pyc
+
+# Per-workstation settings
+.lab.env
+
+# Secrets never live in the repo (template: docs/secrets.example.yml)
+vault.yml
+*.vault.yml
+
+# Collections installed from vendor/collections by ./lab vendor
+collections/ansible_collections/
+vendor/collections/

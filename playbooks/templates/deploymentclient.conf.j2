@@ -1,0 +1,6 @@
+# Rendered dynamically from Ansible inventory (groups['deployment_server'][0]) by playbooks/forwarders.yml.
+[deployment-client]
+clientName = {{ clientName | default(inventory_hostname) }}
+
+[target-broker:deploymentServer]
+targetUri = {{ groups['deployment_server'][0] }}:{{ splunk_mgmt_port }}

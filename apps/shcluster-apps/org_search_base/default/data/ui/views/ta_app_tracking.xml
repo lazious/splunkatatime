@@ -1,0 +1,183 @@
+<form version="1.1">
+  <label>TA &amp; App Lifecycle Tracking</label>
+  <description>Tracks Splunk TA/app addition, modification, synchronization, reload, and removal evidence from index=_internal (last 6 months, Splunk 9.3.5+ compatible).</description>
+  <fieldset submitButton="true" autoRun="true">
+    <input type="dropdown" token="target_host">
+      <label>Target Host</label>
+      <choice value="*">All Hosts (*)</choice>
+      <default>*</default>
+      <fieldForLabel>host</fieldForLabel>
+      <fieldForValue>host</fieldForValue>
+      <search>
+        <query><![CDATA[index=_internal earliest=-24h@h latest=now | stats count by host | sort host]]></query>
+      </search>
+    </input>
+  </fieldset>
+
+  <row>
+    <panel>
+      <title>06 - Unified App Tracking Timeline</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "added app" OR "add app" OR "created app" OR "install app" OR "installed app" OR
+    "updated app" OR "modified app" OR "changed app" OR "enabled app" OR "disabled app" OR "app.conf" OR "metadata/local.meta" OR
+    "sync app" OR "synchronized app" OR "synchronizing app" OR "synchronization" OR "bundle replication" OR "bundle push" OR "deployment server" OR "deployed application" OR "shcluster" OR "search head cluster" OR "captain" OR "peer update" OR
+    "reload app" OR "reloaded app" OR "app reload" OR "reload triggered" OR "conf reload" OR
+    "removed app" OR "deleted app" OR "uninstall app" OR "uninstalled app" OR "purged app"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:added|adding|created|creating|installed|installing|updated|updating|modified|modifying|changed|changing|enabled|disabled|edited|saved|sync(?:ed|ing)?|synchroniz(?:ed|ing|ation)?|deploy(?:ed|ing)?|replicat(?:ed|ing|ion)?|reload(?:ed|ing)?|removed|removing|deleted|deleting|uninstalled|uninstalling|purged|purging)\s+(?:app(?:lication)?|add-?on|bundle)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\buninstall(?:ed|ing)?\b|\bdelete(?:d|ing)?\b|\bremove(?:d|ing)?\b|\bpurge(?:d|ing)?\b"), "removed",
+    match(_raw,"(?i)\breload(?:ed|ing)?\b|\brefresh(?:ed|ing)?\b"), "reloaded",
+    match(_raw,"(?i)\breplicat(?:ed|ing|ion)\b|\bsynchroniz(?:ed|ing|ation)\b|\bsync(?:ed|ing)?\b|\bdeploy(?:ed|ing|ment)?\b|\bbundle push\b|\bpeer update\b|\bcaptain\b"), "synchronized",
+    match(_raw,"(?i)\bdisable(?:d|ing)?\b"), "disabled",
+    match(_raw,"(?i)\benable(?:d|ing)?\b"), "enabled",
+    match(_raw,"(?i)\bupdate(?:d|ing)?\b|\bmodif(?:ied|ying)\b|\bmodify\b|\bchange(?:d|ing)?\b|\bedit(?:ed|ing)?\b|\bsav(?:ed|ing)?\b"), "modified",
+    match(_raw,"(?i)\binstall(?:ed|ing)?\b|appinstall|\badd(?:ed|ing)?\b|\bcreat(?:ed|ing)?\b"), "added",
+    true(), "unknown"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">20</option>
+        <option name="wrap">true</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>01 - App Addition Evidence</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "added app" OR "add app" OR "created app" OR "install app" OR "installed app" OR "app install" OR "Installing app" OR "Adding app" OR "Created app" OR "AppInstall" OR "installing application" OR "created application"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:added|adding|created|creating|installed|installing)\s+(?:app(?:lication)?|add-?on)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\binstall(?:ed|ing)?\b|appinstall"), "added",
+    match(_raw,"(?i)\badd(?:ed|ing)?\b"), "added",
+    match(_raw,"(?i)\bcreat(?:ed|ing)?\b"), "added",
+    true(), "added"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+    <panel>
+      <title>02 - App Modification Evidence</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "updated app" OR "update app" OR "modified app" OR "modify app" OR "changed app" OR "enabled app" OR "disabled app" OR "edited app" OR "saved app" OR "app.conf" OR "local/app.conf" OR "metadata/local.meta" OR "Updating app" OR "Changing app"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:updated|updating|modified|modifying|changed|changing|enabled|disabled|edited|saved)\s+(?:app(?:lication)?|add-?on)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\bdisable(?:d|ing)?\b"), "disabled",
+    match(_raw,"(?i)\benable(?:d|ing)?\b"), "enabled",
+    match(_raw,"(?i)\bupdate(?:d|ing)?\b"), "modified",
+    match(_raw,"(?i)\bmodif(?:ied|ying)\b|\bmodify\b"), "modified",
+    match(_raw,"(?i)\bchange(?:d|ing)?\b|\bedit(?:ed|ing)?\b|\bsav(?:ed|ing)?\b"), "modified",
+    true(), "modified"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>03 - App Sync &amp; Bundle Replication Evidence</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "sync app" OR "synced app" OR "synchronized app" OR "synchronizing app" OR "synchronization" OR "bundle replication" OR "bundle push" OR "bundle reload" OR "deployment server" OR "deployed application" OR "deploying app" OR "shcluster" OR "search head cluster" OR "captain" OR "peer update" OR "ConfReplication"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:sync(?:ed|ing)?|synchroniz(?:ed|ing|ation)?|deploy(?:ed|ing)?|replicat(?:ed|ing|ion)?)\s+(?:app(?:lication)?|add-?on|bundle)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\breplicat(?:ed|ing|ion)\b"), "synchronized",
+    match(_raw,"(?i)\bsynchroniz(?:ed|ing|ation)\b|\bsync(?:ed|ing)?\b"), "synchronized",
+    match(_raw,"(?i)\bdeploy(?:ed|ing|ment)?\b|\bbundle push\b|\bpeer update\b|\bcaptain\b"), "synchronized",
+    true(), "synchronized"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+    <panel>
+      <title>04 - App Reload Evidence</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "reload app" OR "reloaded app" OR "app reload" OR "reload triggered" OR "reload deploy-server" OR "reload shcluster" OR "reload savedsearches" OR "AdminManager" OR "restmap" OR "conf reload" OR "Reloading app" OR "Application reload"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:reload(?:ed|ing)?)\s+(?:app(?:lication)?|add-?on|bundle)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\breload(?:ed|ing)?\b"), "reloaded",
+    match(_raw,"(?i)\brefresh(?:ed|ing)?\b"), "reloaded",
+    true(), "reloaded"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>05 - App Removal Evidence</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal host="$target_host$" earliest=-6mon latest=now (
+    "removed app" OR "remove app" OR "deleted app" OR "delete app" OR "uninstall app" OR "uninstalled app" OR "purged app" OR "Removing app" OR "Deleting app" OR "Uninstalling app" OR "disabled and removed" OR "app removal"
+)
+| eval raw_for_parse=_raw
+| rex field=raw_for_parse max_match=1 "(?i)(?:app(?:lication)?|add-?on|package|bundle)[=:\s\"']+(?<app_from_key>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:apps|etc/apps|deployment-apps|shcluster/apps|slave-apps)/(?<app_from_path>[A-Za-z0-9_.-]+)"
+| rex field=raw_for_parse max_match=1 "(?i)(?:removed|removing|deleted|deleting|uninstalled|uninstalling|purged|purging)\s+(?:app(?:lication)?|add-?on)?\s*[\"']?(?<app_from_phrase>[A-Za-z0-9_.-]+)"
+| eval app=coalesce(app_from_key, app_from_path, app_from_phrase, "unknown")
+| eval action=case(
+    match(_raw,"(?i)\buninstall(?:ed|ing)?\b"), "removed",
+    match(_raw,"(?i)\bdelete(?:d|ing)?\b"), "removed",
+    match(_raw,"(?i)\bremove(?:d|ing)?\b"), "removed",
+    match(_raw,"(?i)\bpurge(?:d|ing)?\b"), "removed",
+    true(), "removed"
+)
+| table _time host source sourcetype app action _raw
+| sort - _time]]></query>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+  </row>
+</form>

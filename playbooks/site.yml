@@ -1,0 +1,401 @@
+---
+# Full build, in dependency order. Each tier registers with the one before it.
+# Uses the pinned splunk/ansible-role-for-splunk (v2.2.0) unpacked into vendor/ansible/roles/splunk.
+#
+# Supports BOTH:
+#   - Minimal Distributed (initial): LM+MC+DS co-located, CM, 2+ indexers, 1 standalone SH, 1 HF
+#   - Full Clustered (scale-up): add shc_deployer + 3 search_heads and/or dedicated DS in inventory;
+#     SHC and dedicated DS plays activate automatically.
+
+- name: Preflight - required settings, secrets, and package pins
+  hosts: management_server
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  gather_facts: false
+  tasks:
+    - name: Core secrets are loaded
+      ansible.builtin.assert:
+        that:
+          - vault_splunk_admin_password is defined
+          - vault_splunk_admin_password != "CHANGE_ME"
+          - vault_idxc_pass4symmkey != "CHANGE_ME"
+          - vault_ds_pass4symmkey != "CHANGE_ME"
+        fail_msg: >-
+          Fill in {{ splunk_lab_secrets_file }} on this server first
+          (template: docs/secrets.example.yml).
+
+    - name: SHC secret is loaded when Search Head Cluster is enabled
+      ansible.builtin.assert:
+        that:
+          - vault_shc_pass4symmkey is defined
+          - vault_shc_pass4symmkey != "CHANGE_ME"
+        fail_msg: >-
+          Set vault_shc_pass4symmkey in {{ splunk_lab_secrets_file }}
+          when shc_deployer is configured.
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+
+    - name: Splunk Enterprise .tgz package is pinned
+      ansible.builtin.assert:
+        that:
+          - splunk_enterprise_version | length > 0
+          - splunk_package | length > 0
+          - splunk_package is match('.*\.tgz$')
+        fail_msg: >-
+          Pin splunk_enterprise_version and a Linux .tgz splunk_package in versions.yml
+          (ansible-role-for-splunk installs from .tgz, not .rpm).
+
+- name: "0. OS prerequisites on all Splunk Enterprise servers"
+  hosts: splunk_enterprise
+  become: true
+  tasks:
+    - name: Ensure rsync is installed (required by deliver-apps.yml synchronize tasks)
+      ansible.builtin.package:
+        name: rsync
+        state: present
+
+- name: "1. License manager (+ Monitoring Console + co-located DS)"
+  hosts: license_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: "{{ splunk_lm_license_group | default('Trial') }}"
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+  tasks:
+    - name: Install and start Splunk Enterprise on license manager
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
+
+    - name: Check existing general pass4SymmKey on license manager
+      ansible.builtin.include_role:
+        name: splunk
+        tasks_from: check_decrypted_secret.yml
+      vars:
+        req_secret_conf: server
+        req_secret_section: general
+        req_secret_option: pass4SymmKey
+
+    - name: Configure matching general pass4SymmKey on license manager
+      community.general.ini_file:
+        path: "{{ splunk_home }}/etc/system/local/server.conf"
+        section: general
+        option: pass4SymmKey
+        value: "{{ splunk_general_key }}"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0644"
+      become: true
+      no_log: true
+      when:
+        - splunk_general_key != "undefined"
+        - >-
+          encrypted_secret_value.stdout == ""
+          or (splunk_general_key != decrypted_secret_value.stdout | default(''))
+      notify: Restart Splunkd
+  handlers:
+    - name: Restart Splunkd
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+      become: true
+
+- name: "2. Cluster manager - install and configure"
+  hosts: cluster_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: check_splunk.yml
+  roles:
+    - splunk
+
+- name: "2b. Cluster manager - enable manager mode"
+  hosts: cluster_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_idxc_manager.yml
+  roles:
+    - splunk
+
+- name: "3. Indexers - install"
+  hosts: indexers
+  serial: 1
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: check_splunk.yml
+  roles:
+    - splunk
+
+- name: "3b. Indexers - join cluster"
+  hosts: indexers
+  serial: 1
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_idxc_member.yml
+  roles:
+    - splunk
+
+- name: "4. Search head cluster deployer - install (SHC scale-up only)"
+  hosts: shc_deployer
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: check_splunk.yml
+  roles:
+    - role: splunk
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+
+- name: "4b. Search head cluster deployer - configure (SHC scale-up only)"
+  hosts: shc_deployer
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_shc_deployer.yml
+  roles:
+    - role: splunk
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+
+- name: "5. Search head(s) - install"
+  hosts: search_heads
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: check_splunk.yml
+  roles:
+    - splunk
+
+- name: "5b. Search head cluster - initialize members (SHC scale-up only)"
+  hosts: search_heads
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_shc_members.yml
+  roles:
+    - role: splunk
+      when:
+        - (groups['shc_deployer'] | default([]) | length) > 0
+        - (groups['search_heads'] | default([]) | length) >= 3
+
+- name: "5c. Search head cluster - bootstrap captain (SHC scale-up only)"
+  hosts: search_heads
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_shc_captain.yml
+  roles:
+    - role: splunk
+      when:
+        - (groups['shc_deployer'] | default([]) | length) > 0
+        - (groups['search_heads'] | default([]) | length) >= 3
+
+- name: "6. Search head(s) - link to indexer cluster"
+  hosts: search_heads
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    deployment_task: configure_idxc_sh.yml
+  roles:
+    - splunk
+
+- name: "7. Deployment server - install (if dedicated) and configure pass4SymmKey"
+  hosts: deployment_server
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+  tasks:
+    - name: Install dedicated deployment server (skipped when co-located on license_manager)
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
+      when: inventory_hostname not in (groups['license_manager'] | default([]))
+
+    - name: Check existing deployment pass4SymmKey on deployment server
+      ansible.builtin.include_role:
+        name: splunk
+        tasks_from: check_decrypted_secret.yml
+      vars:
+        req_secret_conf: server
+        req_secret_section: deployment
+        req_secret_option: pass4SymmKey
+
+    - name: Configure matching deployment pass4SymmKey on deployment server
+      community.general.ini_file:
+        path: "{{ splunk_home }}/etc/system/local/server.conf"
+        section: deployment
+        option: pass4SymmKey
+        value: "{{ splunk_ds_key }}"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0644"
+      become: true
+      no_log: true
+      when:
+        - splunk_ds_key != "undefined"
+        - >-
+          encrypted_secret_value.stdout == ""
+          or (splunk_ds_key != decrypted_secret_value.stdout | default(''))
+      notify: Restart Splunkd
+  handlers:
+    - name: Restart Splunkd
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+      become: true
+
+- name: "7b. Heavy forwarder(s) - install and register with deployment server"
+  hosts: heavy_forwarders
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: Peer
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    clientName: heavy_forwarder
+  tasks:
+    - name: Install and start Splunk Enterprise on heavy forwarder
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
+
+    - name: Register heavy forwarder with the deployment server
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_deploymentclient.yml
+
+    - name: Disable local indexing on heavy forwarder (forward only)
+      community.general.ini_file:
+        path: "{{ splunk_home }}/etc/system/local/outputs.conf"
+        section: indexAndForward
+        option: index
+        value: "false"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0644"
+      become: true
+      notify: Restart Heavy Forwarder
+  handlers:
+    - name: Restart Heavy Forwarder
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+      become: true
+
+- name: "7c. Monitoring Console - link to indexer cluster and register peers"
+  hosts: license_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  vars:
+    splunk_install_type: full
+    splunk_license_group: "{{ splunk_lm_license_group | default('Trial') }}"
+    splunk_package_version: "{{ splunk_enterprise_version }}"
+    mc_non_indexer_peers: >-
+      {{ groups['splunk_enterprise']
+         | difference(groups['indexers'] | default([]))
+         | difference([inventory_hostname]) }}
+  tasks:
+    - name: Link Monitoring Console to indexer cluster
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_idxc_sh.yml
+
+    - name: List existing distributed search peers on Monitoring Console
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk list search-server
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become: true
+      become_user: "{{ splunk_os_user }}"
+      register: mc_existing_peers
+      changed_when: false
+      no_log: true
+
+    - name: Register non-indexer Enterprise nodes as Monitoring Console peers
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk add search-server
+        https://{{ item }}:{{ splunk_mgmt_port }}
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+        -remoteUsername {{ splunk_admin_user }}
+        -remotePassword {{ vault_splunk_admin_password }}
+      become: true
+      become_user: "{{ splunk_os_user }}"
+      loop: "{{ mc_non_indexer_peers }}"
+      when: item not in mc_existing_peers.stdout
+      changed_when: true
+      no_log: true
+
+    - name: Enable Monitoring Console distributed auto-config
+      community.general.ini_file:
+        path: >-
+          {{ splunk_home }}/etc/apps/splunk_monitoring_console/local/splunk_monitoring_console_assets.conf
+        section: settings
+        option: mc_auto_config
+        value: enabled
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0644"
+      become: true
+      notify: Restart Monitoring Console
+  handlers:
+    - name: Restart Monitoring Console
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+      become: true
+
+- name: "8. Deliver Git-managed and bundled apps and push cluster bundles"
+  ansible.builtin.import_playbook: deliver-apps.yml

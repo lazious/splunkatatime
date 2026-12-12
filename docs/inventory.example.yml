@@ -1,0 +1,93 @@
+# Template for the real AWS inventory. Lives ONLY on the RHEL management server,
+# never in Git or a release bundle. One-time setup on the management server:
+#
+#   sudo install -d -m 0750 -o root -g wheel /etc/splunk-lab/inventory/group_vars/all
+#   sudo cp docs/inventory.example.yml /etc/splunk-lab/inventory/hosts.yml
+#   sudo vi /etc/splunk-lab/inventory/hosts.yml
+#
+# Run playbooks with:
+#   ansible-playbook -i /etc/splunk-lab/inventory/hosts.yml playbooks/site.yml --check --diff --ask-vault-pass
+---
+all:
+  vars:
+    ansible_user: ec2-user
+  children:
+    management_server:
+      hosts:
+        localhost:
+          ansible_connection: local
+
+    # Co-located License Manager + Monitoring Console + Deployment Server
+    license_manager:
+      hosts:
+        mgmt01.aws.internal:
+    deployment_server:
+      hosts:
+        mgmt01.aws.internal:
+
+    cluster_manager:
+      hosts:
+        cm01.aws.internal:
+
+    # Minimum 2 indexers for RF=2 / SF=2 (add idx03 later for full HA during node loss)
+    indexers:
+      hosts:
+        idx01.aws.internal:
+        idx02.aws.internal:
+
+    # Leave shc_deployer empty for a single standalone Search Head.
+    # To expand to a Search Head Cluster later, add dep01 here and sh02 + sh03 below.
+    shc_deployer:
+      hosts: {}
+
+    search_heads:
+      hosts:
+        sh01.aws.internal:
+
+    # Heavy Forwarder for Python modular inputs (Splunk_TA_aws, TA-tenable)
+    heavy_forwarders:
+      hosts:
+        hf01.aws.internal:
+
+    # Universal Forwarder endpoints grouped by OS (populated when deploying UFs via playbooks/forwarders.yml)
+    uf_linux:
+      hosts: {}
+      #   linux01.aws.internal:
+
+    uf_windows:
+      hosts: {}
+      #   win01.aws.internal:
+      # vars:
+      #   ansible_connection: winrm
+      #   ansible_winrm_transport: ntlm
+      #   ansible_winrm_server_cert_validation: ignore
+
+    uf_macos:
+      hosts: {}
+      #   mac01.aws.internal:
+
+    # Parent group used by ansible-role-for-splunk for Linux Universal Forwarders
+    uf:
+      children:
+        uf_linux:
+
+    universal_forwarders:
+      children:
+        uf_linux:
+        uf_windows:
+        uf_macos:
+
+    splunk_enterprise:
+      children:
+        license_manager:
+        cluster_manager:
+        indexers:
+        shc_deployer:
+        search_heads:
+        deployment_server:
+        heavy_forwarders:
+
+    # Required by ansible-role-for-splunk ('full' in group_names enables THP tuning, firewalld, .ui_login)
+    full:
+      children:
+        splunk_enterprise:

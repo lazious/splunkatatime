@@ -1,0 +1,82 @@
+---
+# Dedicated drop-in manifest for third-party and Splunk-official Splunkbase apps/TAs (.tgz / .tar.gz / .spl).
+#
+# How to add a Splunkbase app or TA:
+#   1. Download the archive from Splunkbase into your shared folder:
+#        <SPLUNK_LAB_VENDOR_DIR>/apps/<archive-filename>
+#      (for local rehearsal: ../shared-vendor/apps/)
+#   2. Add an entry below with sha256: "" and the target tier(s).
+#   3. Run `./lab vendor` — it copies the archive into vendor/apps/ and prints its SHA-256.
+#   4. Paste the SHA-256 here, re-run `./lab vendor` and `./lab validate`, then commit.
+#
+# Valid targets:
+#   - deployment-apps   (Deployment Server -> Heavy Forwarder or Universal Forwarders; map in serverclass.conf)
+#   - shcluster-apps    (Standalone Search Head or SHC Deployer -> search-time extractions & dashboards)
+#   - manager-apps      (Cluster Manager -> Indexers)
+#   - all-servers       (Every Splunk Enterprise server)
+#
+# At release install time on the RHEL management server, install-release.sh unpacks each
+# archive into its target tier(s) inside the release directory (stripping any local/ dir)
+# so playbooks/deliver-apps.yml stays a clean, idempotent mirror.
+
+splunkbase_apps: []
+  # --- Core Data-Source Add-ons (TAs) ---
+  # Uncomment and fill in filenames + sha256 after downloading from Splunkbase:
+  #
+  # - name: Splunk_TA_aws
+  #   archive: splunk-add-on-for-amazon-web-services_770.tgz
+  #   sha256: ""
+  #   targets:
+  #     - deployment-apps
+  #     - shcluster-apps
+  #
+  # - name: TA-tenable
+  #   archive: tenable-add-on-for-splunk_514.tgz
+  #   sha256: ""
+  #   targets:
+  #     - deployment-apps
+  #     - shcluster-apps
+  #
+  # - name: Splunk_TA_windows
+  #   archive: splunk-add-on-for-microsoft-windows_901.tgz
+  #   sha256: ""
+  #   targets:
+  #     - deployment-apps
+  #     - shcluster-apps
+  #
+  # - name: Splunk_TA_nix
+  #   archive: splunk-add-on-for-unix-and-linux_920.tgz
+  #   sha256: ""
+  #   targets:
+  #     - deployment-apps
+  #     - shcluster-apps
+  #
+  # --- Splunk-Official Search Head Apps (recommended for day-1 user readiness) ---
+  #
+  # Common Information Model (normalizes fields across Windows, Linux, AWS, Tenable):
+  # - name: Splunk_SA_CIM
+  #   archive: splunk-common-information-model-cim_532.tgz
+  #   sha256: ""
+  #   targets:
+  #     - shcluster-apps
+  #
+  # Lookup File Editor (UI to inspect/edit CSV & KVStore lookups such as unified_assets_kv):
+  # - name: lookup_editor
+  #   archive: splunk-app-for-lookup-file-editing_405.tgz
+  #   sha256: ""
+  #   targets:
+  #     - shcluster-apps
+  #
+  # Splunk Security Essentials (pre-built offline detection library & MITRE ATT&CK dashboards):
+  # - name: Splunk_Security_Essentials
+  #   archive: splunk-security-essentials_380.tgz
+  #   sha256: ""
+  #   targets:
+  #     - shcluster-apps
+  #
+  # Splunk InfoSec App (CIM-powered dashboards for Windows, Linux, AWS, and vulnerabilities):
+  # - name: Splunk_InfoSec_App
+  #   archive: infosec-app-for-splunk_170.tgz
+  #   sha256: ""
+  #   targets:
+  #     - shcluster-apps

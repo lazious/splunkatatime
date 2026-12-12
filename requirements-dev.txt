@@ -1,0 +1,6 @@
+# Tools for the MacBook (build workstation), installed into .venv by ./lab venv.
+# ansible-core must equal ansible_core_version in versions.yml (the RHEL 9 server's
+# version), and needs Python 3.11: ansible-core 2.14 fails on Python 3.12 and newer.
+# After the first install, pin everything with: .venv/bin/pip freeze > requirements-dev.lock
+ansible-core==2.14.18
+yamllint

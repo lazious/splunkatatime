@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Entry point for MacBook tasks: ./lab <command>
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$root"
+
+# Per-workstation settings (not committed): see lab.env.example
+# shellcheck source=/dev/null
+if [ -f .lab.env ]; then set -a; . ./.lab.env; set +a; fi
+
+# ansible-core 2.14 (the RHEL 9 version) only runs on Python 3.11 or older.
+PY=python3.11
+
+venv() {
+    command -v "$PY" >/dev/null 2>&1 || { echo "Python 3.11 is required: brew install python@3.11"; exit 1; }
+    if [ -x .venv/bin/python ] && ! .venv/bin/python -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 11) else 1)'; then
+        echo "Existing .venv is not Python 3.11. Remove it and re-run: rm -rf .venv && ./lab venv"; exit 1
+    fi
+    [ -d .venv ] || "$PY" -m venv .venv
+    .venv/bin/pip install --quiet --upgrade pip
+    if [ -f requirements-dev.lock ]; then
+        .venv/bin/pip install --quiet -r requirements-dev.lock
+    else
+        .venv/bin/pip install --quiet -r requirements-dev.txt
+    fi
+    echo "Python tools installed in .venv ($(.venv/bin/ansible --version | head -n1))"
+}
+
+collections() {  # release owner: download pinned collections from Galaxy into the shared folder
+    [ -x .venv/bin/ansible-galaxy ] || { echo "Run ./lab venv first."; exit 1; }
+    [ -n "${SPLUNK_LAB_VENDOR_DIR:-}" ] || { echo "Set SPLUNK_LAB_VENDOR_DIR in .lab.env first."; exit 1; }
+    local dest="$SPLUNK_LAB_VENDOR_DIR/collections"
+    mkdir -p "$dest"
+    .venv/bin/ansible-galaxy collection download -r collections/requirements.yml -p "$dest"
+    local sum="shasum -a 256"; command -v sha256sum >/dev/null 2>&1 && sum=sha256sum
+    (cd "$dest" && $sum ./*.tar.gz | sed 's#  \./#  #') > collections/SHA256SUMS
+    echo
+    echo "Downloaded to $dest and recorded checksums in collections/SHA256SUMS:"
+    cat collections/SHA256SUMS
+    echo "Commit collections/SHA256SUMS so everyone verifies the same files."
+}
+
+case "${1:-help}" in
+    setup)
+        command -v brew >/dev/null 2>&1 || { echo "Install Homebrew first: https://brew.sh"; exit 1; }
+        brew bundle --file="$root/Brewfile"
+        venv
+        bash scripts/mac-preflight.sh ;;
+    preflight) bash scripts/mac-preflight.sh ;;
+    venv) venv ;;
+    collections) collections ;;
+    vendor) bash scripts/fetch-vendor.sh ;;
+    validate) bash scripts/validate.sh ;;
+    bundle) bash scripts/build-bundle.sh ;;
+    *)
+        echo "./lab setup        - first-time setup: Homebrew tools, .venv, then preflight"
+        echo "./lab preflight    - report what this Mac has and is missing (read-only)"
+        echo "./lab venv         - create or update .venv (Python 3.11, pinned ansible-core)"
+        echo "./lab vendor       - copy pinned files from the shared folder and verify them"
+        echo "./lab validate     - static checks; run before every commit and merge request"
+        echo "./lab collections  - release owner: download pinned Ansible collections from Galaxy"
+        echo "./lab bundle       - release owner: build the offline release in dist/" ;;
+esac

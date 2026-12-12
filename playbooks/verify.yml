@@ -1,0 +1,109 @@
+---
+# Read-only smoke test to run after playbooks/site.yml or playbooks/deliver-apps.yml.
+# Usage (on the RHEL management server):
+#   ansible-playbook -i /etc/splunk-lab/inventory/hosts.yml playbooks/verify.yml --ask-vault-pass
+
+- name: Verify Splunk service and management port on every Splunk Enterprise node
+  hosts: splunk_enterprise
+  become: true
+  tasks:
+    - name: Check splunkd status
+      ansible.builtin.command: "{{ splunk_home }}/bin/splunk status"
+      become_user: "{{ splunk_os_user }}"
+      register: splunk_status
+      changed_when: false
+
+    - name: Verify management port is listening
+      ansible.builtin.wait_for:
+        port: "{{ splunk_mgmt_port }}"
+        timeout: 10
+
+- name: Verify Indexer Cluster status on Cluster Manager
+  hosts: cluster_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Query cluster status
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk show cluster-status
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      register: idxc_status
+      changed_when: false
+      no_log: true
+
+    - name: Show cluster summary
+      ansible.builtin.debug:
+        msg: "{{ idxc_status.stdout_lines | select('search', 'Replication factor|Searchable|Status|idx') | list }}"
+
+    - name: Query cluster bundle status
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk show cluster-bundle-status
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      register: bundle_status
+      changed_when: false
+      no_log: true
+
+    - name: Show bundle status
+      ansible.builtin.debug:
+        msg: "{{ bundle_status.stdout_lines }}"
+
+- name: Verify Indexer receiving port
+  hosts: indexers
+  tasks:
+    - name: Verify Splunk receiving port is listening
+      ansible.builtin.wait_for:
+        port: "{{ splunk_receiving_port }}"
+        timeout: 10
+
+- name: Verify Search Head Cluster status (SHC scale-up mode only)
+  hosts: search_heads[0]
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Query SHC status
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk show shcluster-status
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      register: shc_status
+      changed_when: false
+      no_log: true
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+
+    - name: Show SHC summary
+      ansible.builtin.debug:
+        msg: "{{ shc_status.stdout_lines }}"
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+
+- name: Verify Deployment Server clients
+  hosts: deployment_server
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: List connected deployment clients
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk list deploy-clients
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      register: ds_clients
+      changed_when: false
+      no_log: true
+
+    - name: Show connected deployment clients summary
+      ansible.builtin.debug:
+        msg: "{{ ds_clients.stdout_lines | select('search', 'hostname|clientName|applications|Total') | list }}"
+
+- name: Verify Heavy Forwarder connectivity to Indexers
+  hosts: heavy_forwarders
+  tasks:
+    - name: Check TCP connectivity from Heavy Forwarder to each indexer on receiving port
+      ansible.builtin.wait_for:
+        host: "{{ item }}"
+        port: "{{ splunk_receiving_port }}"
+        timeout: 10
+      loop: "{{ groups['indexers'] }}"

@@ -1,0 +1,14 @@
+# Ansible collections the Splunk role and our playbooks need. ansible-core from the
+# Red Hat repositories does not include them, so they travel in the release bundle.
+# Every version must support the management server's ansible-core (2.14):
+#   community.general 9.x supports >=2.13; 10.x and later need >=2.15
+#   ansible.posix 1.5.x supports >=2.9;   1.6 and later need >=2.15
+#   ansible.windows 2.4.x supports >=2.14; 2.5 and later need >=2.15
+# The release owner downloads them with `./lab collections`.
+collections:
+  - name: community.general     # ini_file: writes Splunk .conf settings (required)
+    version: "9.5.13"
+  - name: ansible.posix         # firewalld, sysctl, acl, synchronize
+    version: "1.5.4"
+  - name: ansible.windows       # managing Windows lab hosts
+    version: "2.4.0"

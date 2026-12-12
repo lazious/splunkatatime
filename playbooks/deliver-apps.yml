@@ -1,0 +1,196 @@
+---
+# Delivers the Git-managed apps (plus any Splunkbase archives unpacked by install-release.sh)
+# to the server that owns each set, then tells that server to push them out.
+# Safe to re-run: unchanged files cause no action.
+#
+#   apps/all-servers/      -> every Splunk Enterprise server, $SPLUNK_HOME/etc/apps/
+#   internal outputs       -> non-indexer Enterprise servers forward _internal/_audit to indexers
+#   apps/manager-apps/     -> cluster manager -> indexers
+#   apps/shcluster-apps/   -> standalone search head ($SPLUNK_HOME/etc/apps/) OR
+#                             SHC deployer -> search head cluster (when shc_deployer is configured)
+#   apps/deployment-apps/  -> deployment server -> heavy & universal forwarders (per serverclass.conf)
+
+- name: Baseline apps on every Splunk Enterprise server
+  hosts: splunk_enterprise
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Copy all-servers apps
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../apps/all-servers/"
+        dest: "{{ splunk_home }}/etc/apps/"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: u=rwX,g=rX,o=
+      notify: Restart Splunk
+  handlers:
+    - name: Restart Splunk
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+
+- name: Forward internal logs from non-indexer Enterprise servers to indexers
+  hosts: "splunk_enterprise:!indexers:!heavy_forwarders"
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Ensure org_enterprise_forward_outputs app directory exists
+      ansible.builtin.file:
+        path: "{{ splunk_home }}/etc/apps/org_enterprise_forward_outputs/default"
+        state: directory
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0750"
+
+    - name: Install org_enterprise_forward_outputs app.conf
+      ansible.builtin.copy:
+        dest: "{{ splunk_home }}/etc/apps/org_enterprise_forward_outputs/default/app.conf"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0640"
+        content: |
+          [install]
+          is_configured = 1
+
+          [ui]
+          is_visible = 0
+          label = Org enterprise internal log forwarding
+
+          [launcher]
+          author = Splunk lab
+          version = 0.1.0
+          description = Forwards internal logs from management/search tiers to the indexer cluster
+      notify: Restart Splunk
+
+    - name: Render Enterprise outputs.conf from inventory indexers group
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/enterprise-outputs.conf.j2"
+        dest: "{{ splunk_home }}/etc/apps/org_enterprise_forward_outputs/default/outputs.conf"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0640"
+      notify: Restart Splunk
+  handlers:
+    - name: Restart Splunk
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+
+- name: Indexer cluster apps via the cluster manager
+  hosts: cluster_manager
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Sync manager-apps from release (authoritative mirror)
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../apps/manager-apps/"
+        dest: "{{ splunk_home }}/etc/manager-apps/"
+        delete: true
+        recursive: true
+        rsync_opts:
+          - "--chown={{ splunk_os_user }}:{{ splunk_os_user }}"
+          - "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo="
+      register: manager_apps
+    - name: Push bundle to the indexers
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk apply cluster-bundle --answer-yes
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      when: manager_apps.changed
+      changed_when: true
+      no_log: true
+
+- name: Search head apps via SHC deployer (SHC scale-up mode)
+  hosts: shc_deployer
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Sync shcluster-apps from release (authoritative mirror)
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../apps/shcluster-apps/"
+        dest: "{{ splunk_home }}/etc/shcluster/apps/"
+        delete: true
+        recursive: true
+        rsync_opts:
+          - "--chown={{ splunk_os_user }}:{{ splunk_os_user }}"
+          - "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo="
+      register: shc_apps
+      when: (groups['shc_deployer'] | default([]) | length) > 0
+    - name: Push bundle to the search head cluster
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk apply shcluster-bundle --answer-yes
+        -target https://{{ groups['search_heads'][0] }}:{{ splunk_mgmt_port }}
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      when:
+        - (groups['shc_deployer'] | default([]) | length) > 0
+        - shc_apps.changed
+      changed_when: true
+      no_log: true
+
+- name: Search head apps directly to standalone search head (minimal distributed mode)
+  hosts: search_heads
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Copy search-tier apps to standalone search head
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../apps/shcluster-apps/"
+        dest: "{{ splunk_home }}/etc/apps/"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: u=rwX,g=rX,o=
+      when: (groups['shc_deployer'] | default([]) | length) == 0
+      notify: Restart Standalone Search Head
+  handlers:
+    - name: Restart Standalone Search Head
+      ansible.builtin.systemd:
+        name: "{{ splunk_systemd_service }}"
+        state: restarted
+
+- name: Forwarder apps via the deployment server
+  hosts: deployment_server
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+  become: true
+  tasks:
+    - name: Sync deployment-apps from release (authoritative mirror)
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/../apps/deployment-apps/"
+        dest: "{{ splunk_home }}/etc/deployment-apps/"
+        delete: true
+        recursive: true
+        rsync_opts:
+          - "--exclude=org_all_forwarder_outputs/default/outputs.conf"
+          - "--chown={{ splunk_os_user }}:{{ splunk_os_user }}"
+          - "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo="
+      register: ds_apps
+    - name: Render forwarder outputs.conf from inventory indexers group
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/outputs.conf.j2"
+        dest: "{{ splunk_home }}/etc/deployment-apps/org_all_forwarder_outputs/default/outputs.conf"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0640"
+      register: ds_outputs
+    - name: Copy serverclass.conf
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../deployment-server/serverclass.conf"
+        dest: "{{ splunk_home }}/etc/system/local/serverclass.conf"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0600"
+      register: ds_classes
+    - name: Reload the deployment server
+      ansible.builtin.command: >-
+        {{ splunk_home }}/bin/splunk reload deploy-server
+        -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
+      become_user: "{{ splunk_os_user }}"
+      when: ds_apps.changed or ds_outputs.changed or ds_classes.changed
+      changed_when: true
+      no_log: true

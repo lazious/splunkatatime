@@ -1,0 +1,63 @@
+<form version="1.1">
+  <label>Splunk Lab Overview</label>
+  <description>Day-1 operational overview across Linux, Windows, AWS, Tenable, and unified asset inventory.</description>
+  <fieldset submitButton="false">
+    <input type="time" token="time_range">
+      <label>Time Range</label>
+      <default>
+        <earliest>-24h@h</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+  </fieldset>
+
+  <row>
+    <panel>
+      <title>Events by Index</title>
+      <table>
+        <search>
+          <query><![CDATA[| tstats count WHERE index IN (os_linux, os_windows, aws_cloudtrail, aws_s3, tenable, assets, lab_events) BY index | sort - count]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">row</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Active Hosts Reporting by Index</title>
+      <table>
+        <search>
+          <query><![CDATA[| tstats dc(host) AS hosts latest(_time) AS last_event WHERE index IN (os_linux, os_windows, aws_cloudtrail, aws_s3, tenable, assets, lab_events) BY index | eval last_event=strftime(last_event, "%Y-%m-%d %H:%M:%S") | sort - hosts]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">row</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Top Sourcetypes</title>
+      <table>
+        <search>
+          <query><![CDATA[| tstats count dc(host) AS hosts WHERE index IN (os_linux, os_windows, aws_cloudtrail, aws_s3, tenable, assets, lab_events) BY index sourcetype | sort - count]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">row</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Unified Asset Inventory (KVStore Preview)</title>
+      <table>
+        <search>
+          <query><![CDATA[| inputlookup unified_assets_lookup | eval last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S") | table hostname ip instance_id os sources last_seen | sort - last_seen | head 50]]></query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+</form>
