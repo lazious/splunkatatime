@@ -6,9 +6,13 @@
 #   - Minimal Distributed (initial): LM+MC+DS co-located, CM, 2+ indexers, 1 standalone SH, 1 HF
 #   - Full Clustered (scale-up): add shc_deployer + 3 search_heads and/or dedicated DS in inventory;
 #     SHC and dedicated DS plays activate automatically.
+#
+# Run all tiers at once OR tier-by-tier via --tags:
+#   preflight -> prereqs -> lm -> cm -> idx -> shc_deployer -> sh -> ds -> hf -> mc -> apps
 
 - name: Preflight - required settings, secrets, and package pins
   hosts: management_server
+  tags: [preflight]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -47,6 +51,7 @@
 
 - name: "0. OS prerequisites on all Splunk Enterprise servers"
   hosts: splunk_enterprise
+  tags: [prereqs]
   become: true
   tasks:
     - name: Ensure rsync is installed (required by deliver-apps.yml synchronize tasks)
@@ -56,6 +61,7 @@
 
 - name: "1. License manager (+ Monitoring Console + co-located DS)"
   hosts: license_manager
+  tags: [lm]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -69,6 +75,9 @@
         name: splunk
       vars:
         deployment_task: check_splunk.yml
+
+    - name: Ensure Splunkd is started before configuring pass4SymmKey
+      ansible.builtin.meta: flush_handlers
 
     - name: Check existing general pass4SymmKey on license manager
       ansible.builtin.include_role:
@@ -103,8 +112,9 @@
         state: restarted
       become: true
 
-- name: "2. Cluster manager - install and configure"
+- name: "2. Cluster manager - install and enable manager mode"
   hosts: cluster_manager
+  tags: [cm]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -112,26 +122,26 @@
     splunk_install_type: full
     splunk_license_group: Peer
     splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: check_splunk.yml
-  roles:
-    - splunk
+  tasks:
+    - name: Install and start Splunk Enterprise on cluster manager
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
 
-- name: "2b. Cluster manager - enable manager mode"
-  hosts: cluster_manager
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_idxc_manager.yml
-  roles:
-    - splunk
+    - name: Ensure Splunkd is started before enabling manager mode
+      ansible.builtin.meta: flush_handlers
 
-- name: "3. Indexers - install"
+    - name: Enable indexer cluster manager mode (RF/SF/pass4SymmKey)
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_idxc_manager.yml
+
+- name: "3. Indexers - install and join cluster (rolling)"
   hosts: indexers
   serial: 1
+  tags: [idx]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -139,26 +149,25 @@
     splunk_install_type: full
     splunk_license_group: Peer
     splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: check_splunk.yml
-  roles:
-    - splunk
+  tasks:
+    - name: Install and start Splunk Enterprise on indexer
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
 
-- name: "3b. Indexers - join cluster"
-  hosts: indexers
-  serial: 1
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_idxc_member.yml
-  roles:
-    - splunk
+    - name: Ensure Splunkd is started before joining indexer cluster
+      ansible.builtin.meta: flush_handlers
 
-- name: "4. Search head cluster deployer - install (SHC scale-up only)"
+    - name: Join indexer to cluster manager
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_idxc_member.yml
+
+- name: "4. Search head cluster deployer - install and configure (SHC scale-up only)"
   hosts: shc_deployer
+  tags: [shc_deployer]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -166,27 +175,27 @@
     splunk_install_type: full
     splunk_license_group: Peer
     splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: check_splunk.yml
-  roles:
-    - role: splunk
+  tasks:
+    - name: Install Splunk Enterprise on SHC deployer
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
       when: (groups['shc_deployer'] | default([]) | length) > 0
 
-- name: "4b. Search head cluster deployer - configure (SHC scale-up only)"
-  hosts: shc_deployer
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_shc_deployer.yml
-  roles:
-    - role: splunk
+    - name: Ensure Splunkd is started before configuring SHC deployer
+      ansible.builtin.meta: flush_handlers
+
+    - name: Configure SHC deployer pass4SymmKey and label
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_shc_deployer.yml
       when: (groups['shc_deployer'] | default([]) | length) > 0
 
-- name: "5. Search head(s) - install"
+- name: "5. Search head(s) - install, optional SHC bootstrap, and link to indexer cluster"
   hosts: search_heads
+  tags: [sh]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -194,57 +203,46 @@
     splunk_install_type: full
     splunk_license_group: Peer
     splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: check_splunk.yml
-  roles:
-    - splunk
+  tasks:
+    - name: Install and start Splunk Enterprise on search head(s)
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: check_splunk.yml
 
-- name: "5b. Search head cluster - initialize members (SHC scale-up only)"
-  hosts: search_heads
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_shc_members.yml
-  roles:
-    - role: splunk
+    - name: Ensure Splunkd is started before configuring search head(s)
+      ansible.builtin.meta: flush_handlers
+
+    - name: Initialize SHC members (SHC scale-up only)
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_shc_members.yml
       when:
         - (groups['shc_deployer'] | default([]) | length) > 0
         - (groups['search_heads'] | default([]) | length) >= 3
 
-- name: "5c. Search head cluster - bootstrap captain (SHC scale-up only)"
-  hosts: search_heads
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_shc_captain.yml
-  roles:
-    - role: splunk
+    - name: Restart SHC members before captain bootstrap
+      ansible.builtin.meta: flush_handlers
+
+    - name: Bootstrap SHC captain (SHC scale-up only)
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_shc_captain.yml
       when:
         - (groups['shc_deployer'] | default([]) | length) > 0
         - (groups['search_heads'] | default([]) | length) >= 3
 
-- name: "6. Search head(s) - link to indexer cluster"
-  hosts: search_heads
-  vars_files:
-    - "{{ splunk_lab_secrets_file }}"
-    - ../versions.yml
-  vars:
-    splunk_install_type: full
-    splunk_license_group: Peer
-    splunk_package_version: "{{ splunk_enterprise_version }}"
-    deployment_task: configure_idxc_sh.yml
-  roles:
-    - splunk
+    - name: Link search head(s) to indexer cluster
+      ansible.builtin.include_role:
+        name: splunk
+      vars:
+        deployment_task: configure_idxc_sh.yml
 
-- name: "7. Deployment server - install (if dedicated) and configure pass4SymmKey"
+- name: "6. Deployment server - install (if dedicated) and configure pass4SymmKey"
   hosts: deployment_server
+  tags: [ds]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -259,6 +257,9 @@
       vars:
         deployment_task: check_splunk.yml
       when: inventory_hostname not in (groups['license_manager'] | default([]))
+
+    - name: Ensure Splunkd is started before configuring deployment pass4SymmKey
+      ansible.builtin.meta: flush_handlers
 
     - name: Check existing deployment pass4SymmKey on deployment server
       ansible.builtin.include_role:
@@ -293,8 +294,9 @@
         state: restarted
       become: true
 
-- name: "7b. Heavy forwarder(s) - install and register with deployment server"
+- name: "7. Heavy forwarder(s) - install and register with deployment server"
   hosts: heavy_forwarders
+  tags: [hf]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -309,6 +311,9 @@
         name: splunk
       vars:
         deployment_task: check_splunk.yml
+
+    - name: Ensure Splunkd is started before registering with deployment server
+      ansible.builtin.meta: flush_handlers
 
     - name: Register heavy forwarder with the deployment server
       ansible.builtin.include_role:
@@ -334,8 +339,9 @@
         state: restarted
       become: true
 
-- name: "7c. Monitoring Console - link to indexer cluster and register peers"
+- name: "8. Monitoring Console - link to indexer cluster and register peers"
   hosts: license_manager
+  tags: [mc]
   vars_files:
     - "{{ splunk_lab_secrets_file }}"
     - ../versions.yml
@@ -397,5 +403,6 @@
         state: restarted
       become: true
 
-- name: "8. Deliver Git-managed and bundled apps and push cluster bundles"
+- name: "9. Deliver Git-managed and bundled apps and push cluster bundles"
   ansible.builtin.import_playbook: deliver-apps.yml
+  tags: [apps]
