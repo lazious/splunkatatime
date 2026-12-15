@@ -4,7 +4,7 @@ Ansible automation and Splunk app configs for our isolated AWS Splunk environmen
 
 Changes are built and packaged on a MacBook, imported into S3, and deployed from an offline RHEL 9 management server inside the VPC.
 
-New to the repo? Start with [docs/ONBOARDING.md](docs/ONBOARDING.md) and [CONTRIBUTING.md](CONTRIBUTING.md). For routine app/index updates, see [docs/how-tos/README.md](docs/how-tos/README.md).
+New to the repo? Start with [docs/MACBOOK_CLI_SETUP.md](docs/MACBOOK_CLI_SETUP.md) (terminal setup separating essential bundling from optional testing tools), [docs/ONBOARDING.md](docs/ONBOARDING.md), and [CONTRIBUTING.md](CONTRIBUTING.md). For routine app/index updates, see [docs/how-tos/README.md](docs/how-tos/README.md).
 
 ## Workflow
 
@@ -57,10 +57,14 @@ Initial minimal distributed layout (see [docs/STACK_SPEC.md](docs/STACK_SPEC.md)
 ## Quick Reference
 
 **MacBook (`./lab`):**
-- `./lab setup` — Install `Brewfile` tools, create Python 3.11 `.venv`, and run preflight checks
-- `./lab vendor` — Pull pinned Splunk packages, Splunkbase apps, role, and collections from `$SPLUNK_LAB_VENDOR_DIR` (set in `.lab.env`)
-- `./lab validate` — Run `.conf`, secret-leak, `shellcheck`, `yamllint`, and Ansible syntax checks
-- `./lab bundle` — Build the offline release tarball in `dist/`
+- *Essential bundle path (no pip/Homebrew/Git creds required):*
+  - `./lab preflight` — Check core bundle tools (and report optional local test tools)
+  - `./lab vendor` — Pull pinned Splunk packages, Splunkbase apps, role, and collections from `$SPLUNK_LAB_VENDOR_DIR` (set in `.lab.env`)
+  - `./lab validate` — Run core `.conf`/XML/secret/shell checks (+ any installed optional test tools)
+  - `./lab bundle` — Build the offline release tarball in `dist/`
+- *Optional MacBook testing tools (never block bundling):*
+  - `./lab setup` / `./lab venv` — Install `Brewfile` tools + Python 3.11 `.venv` (`ansible-core`, `yamllint`)
+  - `./lab appinspect` — Run Splunk AppInspect CLI against custom `apps/*/*`
 
 **RHEL 9 Management Server (inside `/opt/splunk-lab/current`):**
 

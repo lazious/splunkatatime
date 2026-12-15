@@ -4,6 +4,11 @@ Follow this top to bottom on a new MacBook; no other help should be needed. Part
 every engineer. Part B is done once by the release owner to fill the shared folder.
 Part C is the one-time setup of the RHEL management server in the lab.
 
+> **Fast-path / zero-`pip` MacBook setup:** See [docs/MACBOOK_CLI_SETUP.md](MACBOOK_CLI_SETUP.md)
+> for the terminal-only runbook separating **Essential Core Bundling** (works with macOS built-ins
+> alone—no Homebrew, `pip`, `.venv`, or GitLab/GitHub credentials required) from **Optional MacBook
+> Testing Tools** (`ansible-core` syntax checks, `yamllint`, `shellcheck`, and Splunk AppInspect CLI).
+
 The Mac is the prep side only. It never connects to AWS or the lab; releases reach the lab
 through the S3 import process. The team doc "Splunk lab: engineer setup guide" has the
 same steps with diagrams.

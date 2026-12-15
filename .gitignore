@@ -5,6 +5,7 @@ vendor/ansible/
 vendor/wheels/
 dist/
 .venv/
+.venv-appinspect/
 
 # Never commit an unencrypted secrets file (validate.sh also checks)
 *.vault-pass

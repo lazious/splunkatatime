@@ -94,7 +94,18 @@ collections() {
         count=$((count + 1))
         [ -f "vendor/collections/$name" ] || from_shared collections "$name"
         if [ ! -f "vendor/collections/$name" ]; then
-            echo "MISSING     $name (not in ${shared:-the shared folder}/collections/)"; col_problems=1; problems=1; continue
+            local url="https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/$name"
+            echo "DOWNLOAD    collections/$name from Galaxy"
+            if curl -fL --progress-bar -o "vendor/collections/$name.part" "$url"; then
+                mv "vendor/collections/$name.part" "vendor/collections/$name"
+                if [ -n "$shared" ]; then
+                    mkdir -p "$shared/collections" && cp "vendor/collections/$name" "$shared/collections/$name"
+                fi
+            else
+                rm -f "vendor/collections/$name.part"
+                echo "MISSING     $name (not in ${shared:-the shared folder}/collections/ and Galaxy download failed)"
+                col_problems=1; problems=1; continue
+            fi
         fi
         actual="$(sha256 "vendor/collections/$name" | cut -d' ' -f1)"
         if [ "$actual" = "$sha" ]; then echo "OK          $name"
@@ -103,6 +114,8 @@ collections() {
     if [ "$col_problems" -eq 0 ] && [ -x .venv/bin/ansible-galaxy ] && [ "$count" -gt 0 ]; then
         ANSIBLE_HOME=/tmp/.ansible .venv/bin/ansible-galaxy collection install --force -p ./collections vendor/collections/*.tar.gz >/dev/null \
             && echo "INSTALLED   $count collections into ./collections (for local syntax checks)"
+    elif [ "$col_problems" -eq 0 ] && [ "$count" -gt 0 ]; then
+        echo "NOTE        $count collection tarballs verified (local .venv not installed; RHEL server installs them offline)"
     fi
 }
 
