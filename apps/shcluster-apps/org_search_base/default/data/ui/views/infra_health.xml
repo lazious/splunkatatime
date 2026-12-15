@@ -1,0 +1,77 @@
+<form version="1.1">
+  <label>Splunk Infrastructure Health</label>
+  <description>Native _internal and _introspection health across Splunk Enterprise tiers, forwarders, queues, license usage, and scheduler.</description>
+  <fieldset submitButton="false">
+    <input type="time" token="time_range">
+      <label>Time Range</label>
+      <default>
+        <earliest>-24h@h</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+  </fieldset>
+
+  <row>
+    <panel>
+      <title>Splunk Node Heartbeat (_internal)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal | stats count AS internal_events latest(_time) AS last_seen BY host | eval last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S") | sort host]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Daily License Usage by Index (MB)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal source=*license_usage.log type=Usage | stats sum(b) AS bytes BY idx | eval MB=round(bytes/1024/1024, 2) | table idx MB | sort - MB]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Forwarder Ingestion Throughput (metrics.log)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal source=*metrics.log group=tcpin_connections | stats sum(kb) AS total_kb avg(thruput) AS avg_kbps latest(_time) AS last_seen BY hostname sourceIp fwdType version | eval total_MB=round(total_kb/1024, 2), avg_kbps=round(avg_kbps, 2), last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S") | table hostname sourceIp fwdType version total_MB avg_kbps last_seen | sort - total_MB]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Indexer Pipeline Queue Health (Avg / Max Fill %)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal source=*metrics.log group=queue name IN (parsingqueue, aggqueue, typingqueue, indexqueue) | eval fill_pct=round((current_size_kb/max_size_kb)*100, 1) | stats avg(fill_pct) AS avg_fill_pct max(fill_pct) AS max_fill_pct BY host name | eval avg_fill_pct=round(avg_fill_pct, 1) | sort - max_fill_pct]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Scheduled Search Health (Skipped / Errors)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal source=*scheduler.log status IN (skipped, continued, deferred) OR (status=completed run_time>60) | stats count max(run_time) AS max_run_sec BY app savedsearch_name status | eval max_run_sec=round(max_run_sec, 1) | sort - count]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+</form>

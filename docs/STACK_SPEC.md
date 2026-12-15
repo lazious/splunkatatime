@@ -72,13 +72,13 @@ Third-party Splunkbase archives are dropped into `shared-vendor/apps/` and decla
 | `org_all_indexes` | Git (`apps/manager-apps/`) | — | — | **Yes** | — |
 | `org_all_forwarder_outputs` | Git (`apps/deployment-apps/`, templated) | **Yes** | **Yes** | — | — |
 | `org_linux_os_inputs` | Git (`apps/deployment-apps/`) | — | Linux UFs | — | — |
-| `Splunk_TA_nix` | Drop-in (`apps-manifest.yml`) | — | Linux UFs | — | **Yes** (search-time) |
+| `Splunk_TA_nix` | Drop-in (`apps-manifest.yml`) | — | Linux UFs | **Yes** (index-time) | **Yes** (search-time) |
 | `org_windows_base_inputs` | Git (`apps/deployment-apps/`) | — | Windows UFs | — | — |
-| `Splunk_TA_windows` | Drop-in (`apps-manifest.yml`) | — | Windows UFs | — | **Yes** (search-time) |
+| `Splunk_TA_windows` | Drop-in (`apps-manifest.yml`) | — | Windows UFs | **Yes** (index-time) | **Yes** (search-time) |
 | `Splunk_TA_aws` | Drop-in (`apps-manifest.yml`) | **Yes** | — | — | **Yes** (search-time) |
 | `org_aws_inputs` | Git (`apps/deployment-apps/`) | **Yes** | — | — | — |
 | `TA-tenable` | Drop-in (`apps-manifest.yml`) | **Yes** | — | — | **Yes** (search-time) |
 | `org_tenable_inputs` | Git (`apps/deployment-apps/`) | **Yes** | — | — | — |
 | `Splunk_SA_CIM` / `lookup_editor` / `Splunk_Security_Essentials` | Drop-in (`apps-manifest.yml`) | — | — | — | **Yes** (official SH apps) |
 | `org_asset_management` | Git (`apps/shcluster-apps/`) | — | — | — | **Yes** (KVStore + searches + UI) |
-| `org_search_base` | Git (`apps/shcluster-apps/`) | — | — | — | **Yes** (Lab Overview + TA Tracking dashboards) |
+| `org_search_base` | Git (`apps/shcluster-apps/`) | — | — | — | **Yes** (Lab Overview + Infra Health + TA Tracking) |

@@ -1,5 +1,6 @@
 <nav search_view="search">
   <view name="lab_overview" default="true" />
+  <view name="infra_health" />
   <view name="ta_app_tracking" />
   <view name="search" />
   <view name="dashboards" />
