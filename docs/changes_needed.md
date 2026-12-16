@@ -14,7 +14,6 @@ All STIG/FIPS tasks must be **guarded/auto-detected** so they apply automaticall
   - Guarded to run only when `fapolicyd` is active:
     - Before Splunk install on `splunk_enterprise` (Play 0): write `/etc/fapolicyd/rules.d/40-splunk.rules` scoped to `/opt/splunk/`, run `fagenrules --load`, and reload `fapolicyd`.
     - Before UF install on `uf_linux` (`playbooks/forwarders.yml` Play 1): write `/etc/fapolicyd/rules.d/40-splunkforwarder.rules` scoped to `/opt/splunkforwarder/`, run `fagenrules --load`, and reload `fapolicyd`.
-    - On `hf01` (when swapping `/usr/bin/otelcol` with `otelcol-fips_linux_amd64`): register `/usr/bin/otelcol` via `fapolicyd-cli --file add /usr/bin/otelcol && fapolicyd-cli --update`.
     - Add a Stage 3 note in `MACBOOK_CLI_SETUP.md` to trust `/opt/splunk-lab/` if `fapolicyd` blocks scripts/collections on the Ansible controller.
 - **Tier-scoped `firewalld` rules (`RHEL-09-251010` / `251015`):**
   - Guarded to run only when `firewalld` is active, open only each tier's required TCP ports via `ansible.posix.firewalld`:
@@ -30,17 +29,17 @@ All STIG/FIPS tasks must be **guarded/auto-detected** so they apply automaticall
 
 ### 2. Offline Vendor GPG Key Imports (`RHEL-09-214020` / `localpkg_gpgcheck=1`)
 - Remove `disable_gpg_check: true` (and ensure no `--nogpgcheck` exists) across all playbooks and scripts.
-- Establish the offline GPG import pattern for all vendor RPMs (starting with `splunk-otel-collector`):
+- Establish an offline GPG import pattern for all vendor RPMs (starting with `splunk-otel-collector`):
   - Use the signed OTel RPM from `https://splunk.jfrog.io/splunk/otel-collector-rpm/release/x86_64/splunk-otel-collector-<ver>-1.x86_64.rpm` and bundle `https://splunk.jfrog.io/splunk/otel-collector-rpm/splunk-B3CD4420.pub` in `vendor/otel/`.
   - Add `otel_collector_gpg_key` and `otel_collector_gpg_key_sha256` to `versions.yml` (required when `otel_collector_rpm` is set; validated in Step 1.8).
   - In `playbooks/site.yml`, copy the key to `/etc/pki/rpm-gpg/RPM-GPG-KEY-splunk-otel` (`root:root`, `0644`), import it offline via `ansible.builtin.rpm_key`, and install the RPM via `ansible.builtin.dnf` with GPG checking enabled.
   - Add a macOS `python3` RPM signature header check (`GPG_SIGNED: True`) in Step 1.4/1.7 of `MACBOOK_CLI_SETUP.md`, plus RHEL 9 `rpm -Kv` verification.
 
-### 3. OpenTelemetry Collector FIPS & Capability Hardening (`hf01`)
-- Add optional `otel_collector_fips_binary` (`otelcol-fips_linux_amd64`, compiled with `GOFIPS140=v1.0.0`) and `otel_collector_fips_binary_sha256` to `versions.yml` (staged in `vendor/otel/`), plus `otel_fips_mode: "on"` in `playbooks/group_vars/all/main.yml`.
-- When `otel_collector_fips_binary` is pinned (and OS FIPS is active or `splunk_fips_mode == 'enabled'`): install the signed RPM first, replace `/usr/bin/otelcol` with the FIPS binary (`root:root`, `0755`), run `restorecon -v /usr/bin/otelcol`, register it in `fapolicyd` if active, and set `GODEBUG=fips140={{ otel_fips_mode }}` in `/etc/otel/collector/splunk-otel-collector.conf`.
-- Idempotently strip unnecessary capabilities set by the RPM's `postinstall.sh` (`CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`) via `setcap -r` on `/usr/bin/otelcol`, `/usr/bin/otelcollauncher`, and `/usr/bin/opampsupervisor` (`RHEL-09-654215`).
-- Extend `playbooks/verify.yml` to confirm `splunk-otel-collector` is active, `getcap` returns empty for `/usr/bin/otelcol*`, and `GODEBUG=fips140=` is set when the FIPS binary is deployed.
+### 3. OpenTelemetry Collector STIG & Runtime FIPS Hardening (`hf01`)
+- Install the signed `splunk-otel-collector` RPM directly via `dnf` so `rpm -Va` file-integrity checks (`RHEL-09-214030`) and native `fapolicyd` `rpmdb` trust (`RHEL-09-433015`) pass cleanly.
+- When OS FIPS is active (or `splunk_fips_mode == 'enabled'`), set `GODEBUG=fips140=on` in `/etc/otel/collector/splunk-otel-collector.conf` to activate Go's built-in FIPS 140-3 mode at runtime.
+- Idempotently strip unnecessary file capabilities applied by the RPM's `postinstall.sh` (`CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`) via `setcap -r` on `/usr/bin/otelcol`, `/usr/bin/otelcollauncher`, and `/usr/bin/opampsupervisor` (`RHEL-09-654215`).
+- Extend `playbooks/verify.yml` to confirm `splunk-otel-collector` is active, `getcap` returns empty for `/usr/bin/otelcol*`, and `GODEBUG=fips140=on` is set when OS FIPS is active.
 
 ### 4. Documentation Updates (`MACBOOK_CLI_SETUP.md`) & Validation
 - **Step 1.3:** Include the browser-download option for `splunk/ansible-role-for-splunk` v2.2.0 (`Source code (tar.gz)` → rename top-level dir to `ansible-role-for-splunk` → tar into `vendor/ansible/ansible-role-for-splunk-v2.2.0.tar` → verify extraction).
