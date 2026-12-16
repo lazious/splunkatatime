@@ -9,17 +9,29 @@ The **only** Git repository cloned in this entire guide is Splunk's public `splu
 
 | Stage | Where | Staged / Configured Here | Cannot Happen Earlier Because |
 |---|---|---|---|
-| **1. Stage & Bundle** | MacBook (internet, local non-synced folder) | `ansible-role-for-splunk` v2.2.0, 3 Galaxy collections, Splunk `.tgz`/`.msi`, Splunkbase TAs/SH apps, all `org_*` apps/dashboards, Ansible playbooks, offline tarball in `dist/` | Needs internet + splunk.com / Splunkbase access |
+| **1. Stage & Bundle** | MacBook (internet, local non-synced folder) | `ansible-role-for-splunk` v2.2.0, 3 Galaxy collections, Splunk `.tgz`/`.msi`, optional OTel Collector `.rpm`, Splunkbase TAs/SH apps (incl. multi-app ITE Work & Content Packs), all `org_*` apps/dashboards, Ansible playbooks, offline tarball in `dist/` | Needs internet + splunk.com / Splunkbase / GitHub Releases access |
 | **2. Transfer** | Approved import process | `dist/splunk-lab-<date>.tar.gz`, `.sha256`, `install-release.sh` → `s3://<bucket>/releases/` | Air-gap boundary |
-| **3. Controller Setup** | RHEL 9 Ansible server (offline AWS) | `dnf install ansible-core rsync`, `/etc/splunk-lab/vault.yml`, `/etc/splunk-lab/inventory/hosts.yml`, `env.yml`, `install-release.sh` | Real AWS hostnames, IPs, and secrets never leave AWS |
-| **4. Splunk Build** | RHEL 9 Ansible server → 6 Splunk EC2s | Tier-by-tier install & clustering: LM → CM → IDXC → SH → DS → HF → MC → Apps/Bundles | Requires live AWS EC2s & Security Groups |
-| **5. Forwarders** | RHEL 9 Ansible server → ~100 endpoints | Linux (`.tgz`), Windows (`.msi` via WinRM), macOS (`.tgz`) UFs registered to DS | Requires live DS (`mgmt01`) & indexers (`9997`) |
-| **6. Post-Deploy** | AWS / `hf01` / `sh01` / `mgmt01` | IAM Instance Profile + VPC endpoints + real SQS URLs, `hf01` Tenable creds, CIM macro scoping, Enterprise `.lic` | Live AWS account IDs, API creds, and runtime UI config |
+| **3. Controller Setup** | RHEL 9 Ansible server (offline AWS) | `dnf install ansible-core rsync`, `/etc/splunk-lab/vault.yml` (incl. `vault_hec_otel_token`), `/etc/splunk-lab/inventory/hosts.yml`, `env.yml` (OTel probe URLs), `install-release.sh` | Real AWS hostnames, IPs, and secrets never leave AWS |
+| **4. Splunk Build** | RHEL 9 Ansible server → 6 Splunk EC2s | Tier-by-tier install & clustering: LM → CM → IDXC → SH (+ OpenJDK) → DS → HF → MC → Apps/Bundles (`:9997`, `:8088` HEC, `itsi_*` indexes) → optional OTel `http_check`/`tls_check` probe on `hf01` | Requires live AWS EC2s & Security Groups |
+| **5. Forwarders** | RHEL 9 Ansible server → ~100 endpoints | Linux (`.tgz`), Windows (`.msi` via WinRM), macOS (`.tgz`) UFs registered to DS (single agent for OS logs + TA host metrics) | Requires live DS (`mgmt01`) & indexers (`9997`) |
+| **6. Post-Deploy** | AWS / `hf01` / `sh01` / `mgmt01` | IAM Instance Profile + VPC endpoints + real SQS URLs, `hf01` Tenable creds, UF TA metric stanzas (`disabled = 0`), OTel VPC/Splunk probe targets, ITE Work Content Packs & CIM macro scoping, Enterprise `.lic` | Live AWS account IDs, API creds, and runtime UI config |
+| **7. Future VPC K8s** | Future in-VPC Kubernetes clusters | Offline `signalfx/splunk-otel-collector-chart` Helm `.tgz` + ECR-mirrored image shipping container logs (`k8s_logs`) & K8s metrics (`itsi_im_metrics`) to `hf01:8088` | Deployed when Kubernetes workload clusters enter the VPC |
 
 | MacBook Tool Track | Scope | Required | Blocks Bundle? |
 |---|---|---|---|
 | **Track A (Essential)** | Stage vendor files, configs, playbooks; core `.conf`/XML checks; build `dist/` bundle | macOS built-ins only (`git`, `python3`, `curl`, `tar`, `shasum`) | **Yes** |
 | **Track B (Optional Testing)** | Local `shellcheck`, `yamllint`, `ansible-playbook --syntax-check`, `splunk-appinspect` | Homebrew, Python 3.11 `.venv`, `.venv-appinspect` | **No** |
+
+### Splunk & SignalFx GitHub Repository Scope
+
+| Repository | Decision | Role in This Architecture |
+|---|---|---|
+| `splunk/ansible-role-for-splunk` (`v2.2.0`) | **Use (Core)** | Installs & clusters Splunk Enterprise + Linux Universal Forwarders on RHEL 9 EC2s |
+| `signalfx/splunk-otel-collector` | **Use (Opt-In RPM)** | Central `http_check` + `tls_check` uptime & X.509 cert expiry probe on `hf01` → `hf01:8088` HEC |
+| `signalfx/splunk-otel-collector-chart` | **Use (Stage 7 K8s)** | Official K8s Helm chart (`splunkPlatform` HEC mode → `hf01:8088`), replacing EoL SCK |
+| `splunk/synthetics-helm-charts` | **Skip (SaaS-Only)** | Private Location Runner for *Splunk Observability Cloud SaaS*; cannot run offline or feed `sh01` |
+| `splunk/splunk-connect-for-kubernetes` | **Skip (EoL Jan 2024)** | Deprecated Fluentd K8s collector; superseded by `signalfx/splunk-otel-collector-chart` |
+| `splunk/splunk-ansible` & `splunk/splunk-operator` | **Skip (Containers)** | Built for `docker-splunk` / running stateful Splunk *on* K8s (Splunk core stays on RHEL 9 EC2s) |
 
 ---
 
@@ -35,12 +47,12 @@ git --version && python3 --version && curl --version
 
 export STAGE="$HOME/splunk-lab-stage"
 mkdir -p "$STAGE"/{collections,deployment-server,dist,inventory,scripts} \
-  "$STAGE"/vendor/{splunk,apps,ansible/roles,collections} \
+  "$STAGE"/vendor/{splunk,apps,otel,ansible/roles,collections} \
   "$STAGE"/playbooks/{group_vars/all,templates} \
   "$STAGE"/bootstrap/org_all_deploymentclient/default \
   "$STAGE"/apps/all-servers/org_offline_baseline/default \
   "$STAGE"/apps/manager-apps/{org_all_indexer_base,org_all_indexes}/default \
-  "$STAGE"/apps/deployment-apps/{org_all_forwarder_outputs,org_linux_os_inputs,org_windows_base_inputs,org_aws_inputs,org_tenable_inputs}/default \
+  "$STAGE"/apps/deployment-apps/{org_all_forwarder_outputs,org_linux_os_inputs,org_windows_base_inputs,org_aws_inputs,org_tenable_inputs,org_hf_hec_inputs}/default \
   "$STAGE"/apps/shcluster-apps/org_asset_management/default \
   "$STAGE"/apps/shcluster-apps/org_search_base/default/data/ui/{nav,views}
 cd "$STAGE"
@@ -98,6 +110,14 @@ uf_macos_package_url: ""
 splunk_role_ref: "750c0714d87999046de75d7c70e45714d1ea6f64"  # tag v2.2.0 (2026-06-16)
 splunk_role_archive: "ansible-role-for-splunk-v2.2.0.tar"
 
+# Optional: Splunk OpenTelemetry Collector Linux x86_64 RPM for central http_check/tls_check on hf01
+# (from github.com/signalfx/splunk-otel-collector/releases). Leave blank to skip on initial build;
+# populate version, rpm filename, and sha256 to bundle into vendor/otel/ and deploy on hf01.
+otel_collector_version: ""
+otel_collector_rpm: ""        # splunk-otel-collector-<ver>.x86_64.rpm inside vendor/otel/
+otel_collector_rpm_sha256: ""
+otel_collector_rpm_url: ""    # optional: direct GitHub Releases .rpm URL
+
 # Ansible collections the role and playbooks need are pinned in
 # collections/requirements.yml, with their checksums in collections/SHA256SUMS.
 
@@ -120,6 +140,11 @@ cat <<'SPLUNK_EOF' > apps-manifest.yml
 #   - manager-apps      Cluster Manager   -> Indexers (index-time parsing for UF-sourced data)
 #   - shcluster-apps    Search Head / SHC -> search-time extractions, CIM, dashboards
 #   - all-servers       Every Splunk Enterprise node
+#
+# Multi-app bundle archives (such as IT Essentials Work & Content Packs that unpack multiple
+# SA-*/DA-*/itsi folders): set `bundle: true`, set `name:` to the primary expected folder,
+# and optionally set `exclude_dirs: [SA-IndexCreation]` when clustered indexes are managed
+# in apps/manager-apps/org_all_indexes.
 
 splunkbase_apps: []
   # === Core Data-Source TAs (4) ===
@@ -200,6 +225,28 @@ splunkbase_apps: []
   #   sha256: ""
   #   targets:
   #     - shcluster-apps
+  #
+  # === Observability & Entity Monitoring on Search Head (free & offline-safe) ===
+  #
+  # Splunk IT Essentials Work (multi-app archive; requires OpenJDK on sh01, which site.yml
+  # installs via dnf. SA-IndexCreation is excluded here because org_all_indexes already
+  # defines itsi_* metric/event indexes on idx01-idx02 with repFactor = auto):
+  # - name: itsi
+  #   archive: splunk-it-essentials-work_<ver>.spl
+  #   sha256: ""
+  #   bundle: true
+  #   exclude_dirs:
+  #     - SA-IndexCreation
+  #   targets:
+  #     - shcluster-apps
+  #
+  # Splunk App for Content Packs (multi-app archive unpacking DA-ITSI-ContentLibrary & DA-ITSI-CP-*):
+  # - name: DA-ITSI-ContentLibrary
+  #   archive: splunk-app-for-content-packs_<ver>.spl
+  #   sha256: ""
+  #   bundle: true
+  #   targets:
+  #     - shcluster-apps
 SPLUNK_EOF
 
 cat <<'SPLUNK_EOF' > collections/requirements.yml
@@ -253,47 +300,55 @@ while read -r expected name; do
 done < collections/SHA256SUMS
 ```
 
-### 1.4 Download Splunk Binaries & Splunkbase Apps (Browser → `vendor/`)
+### 1.4 Download Splunk Binaries, Optional OTel RPM & Splunkbase Apps (Browser → `vendor/`)
 
 1. **Save into `$STAGE/vendor/splunk/`** (from `splunk.com`):
    - Splunk Enterprise Linux x86_64 **`.tgz`** *(must be `.tgz`, not `.rpm`)*
    - Universal Forwarder: Linux x86_64 **`.tgz`**, Windows x64 **`.msi`**, macOS **`.tgz`**
-2. **Save into `$STAGE/vendor/apps/`** (from `splunkbase.splunk.com` — free, offline-safe, Splunk 9.x/10.x):
+2. *(Optional — leave blank to defer to Day 2)* **Save into `$STAGE/vendor/otel/`** (from `https://github.com/signalfx/splunk-otel-collector/releases`):
+   - `splunk-otel-collector-<ver>.x86_64.rpm` *(runs central `http_check` + `tls_check` uptime and X.509 cert expiry probes on `hf01` → `hf01:8088` HEC)*
+3. **Save into `$STAGE/vendor/apps/`** (from `splunkbase.splunk.com` — free, offline-safe, Splunk 9.x/10.x):
 
 | App / TA | Extracted Dir (`name:`) | Targets (`apps-manifest.yml`) | Post-Deploy Step (Stage 6) |
 |---|---|---|---|
 | Splunk Add-on for AWS | `Splunk_TA_aws` | `deployment-apps`, `shcluster-apps` | SQS URLs in `org_aws_inputs` + IAM/VPC endpoints |
 | Tenable Add-on for Splunk | `TA-tenable` | `deployment-apps`, `shcluster-apps` | Tenable API account on `hf01`, flip `disabled = 0` |
-| Splunk Add-on for Windows | `Splunk_TA_windows` | `deployment-apps`, `manager-apps`, `shcluster-apps` | None (`manager-apps` parses UF XML on indexers) |
-| Splunk Add-on for Unix & Linux | `Splunk_TA_nix` | `deployment-apps`, `manager-apps`, `shcluster-apps` | None (`manager-apps` parses UF logs on indexers) |
+| Splunk Add-on for Windows | `Splunk_TA_windows` | `deployment-apps`, `manager-apps`, `shcluster-apps` | Optional: flip Perfmon metric stanzas `disabled = 0` |
+| Splunk Add-on for Unix & Linux | `Splunk_TA_nix` | `deployment-apps`, `manager-apps`, `shcluster-apps` | Optional: flip `*_metric.sh` stanzas `disabled = 0` |
 | Splunk Common Information Model | `Splunk_SA_CIM` | `shcluster-apps` | CIM Setup UI: scope `cim_*_indexes`; selective DMA |
 | Lookup File Editor | `lookup_editor` | `shcluster-apps` | None (UI for CSV & `unified_assets_kv`) |
 | Splunk Security Essentials | `Splunk_Security_Essentials` | `shcluster-apps` | None (runs offline) |
+| Splunk IT Essentials Work | `itsi` (`bundle: true`, `exclude_dirs: [SA-IndexCreation]`) | `shcluster-apps` | OpenJDK installed on `sh01` by `site.yml`; size `sh01` 8–16 vCPU |
+| Splunk App for Content Packs | `DA-ITSI-ContentLibrary` (`bundle: true`) | `shcluster-apps` | Enable Unix/Linux & Windows Content Packs in ITE Work UI |
 | *Optional:* InfoSec Pack (all 3) | `Splunk_InfoSec_App`, `force_directed_viz`, `punchcard_app` | `shcluster-apps` | Requires CIM + `lookup_editor`; set `infosec-indexes` |
 
-3. **Print filenames, extracted top-level directory names, and SHA-256s:**
+4. **Print filenames, extracted top-level directory names, and SHA-256s:**
 
 ```bash
 cd "$STAGE"
 echo "=== Splunk packages (copy filename + sha256 into versions.yml) ==="
 shasum -a 256 vendor/splunk/*
 
+if ls vendor/otel/*.rpm >/dev/null 2>&1; then
+  echo "=== Optional OTel Collector RPM (copy version + filename + sha256 into versions.yml) ==="
+  shasum -a 256 vendor/otel/*.rpm
+fi
+
 echo "=== Splunkbase apps (copy top-level dir + filename + sha256 into apps-manifest.yml) ==="
 for f in vendor/apps/*.tgz vendor/apps/*.spl; do
   [ -f "$f" ] || continue
-  printf '%s  %s  dir=%s
-' "$(shasum -a 256 "$f" | awk '{print $1}')" "$(basename "$f")" "$(tar -tzf "$f" | head -n 1 | cut -d/ -f1)"
+  printf '%s  %s  dir=%s\n' "$(shasum -a 256 "$f" | awk '{print $1}')" "$(basename "$f")" "$(tar -tzf "$f" | head -n 1 | cut -d/ -f1)"
 done
 ```
 
-4. **Update pins before bundling:**
-   - Fill `splunk_enterprise_version`, `splunk_package`, `uf_version`, `uf_*_package`, and every `*_sha256` in `versions.yml`.
+5. **Update pins before bundling:**
+   - Fill `splunk_enterprise_version`, `splunk_package`, `uf_version`, `uf_*_package`, and every mandatory `*_sha256` in `versions.yml` (plus `otel_collector_*` if you placed an `.rpm` in `vendor/otel/`).
    - Uncomment your apps in `apps-manifest.yml` with exact `name:`, `archive:`, and `sha256:`.
    - Uncomment matching TA lines in `deployment-server/serverclass.conf` (created in Step 1.5).
 
 ### 1.5 Stage Splunk `org_*` Apps, Dashboards, `serverclass.conf` & `bootstrap/`
 
-**Baseline, Indexer Receiving (`9997`), and 7 Indexes:**
+**Baseline, Indexer Receiving (`9997`), and 18 Clustered Indexes (Core + K8s + ITE Work Metrics/Events):**
 
 ```bash
 cat <<'SPLUNK_EOF' > apps/all-servers/org_offline_baseline/default/app.conf
@@ -414,6 +469,100 @@ thawedPath = $SPLUNK_DB/lab_events/thaweddb
 repFactor = auto
 maxTotalDataSizeMB = 512
 frozenTimePeriodInSecs = 604800
+
+# --- Observability, Kubernetes & IT Essentials Work (ITE Work) Indexes ---
+# Metric indexes use datatype = metric; all indexes enforce repFactor = auto so idx01-idx02
+# replicate buckets cleanly (replacing unclustered SA-IndexCreation defaults).
+
+[k8s_logs]
+homePath = $SPLUNK_DB/k8s_logs/db
+coldPath = $SPLUNK_DB/k8s_logs/colddb
+thawedPath = $SPLUNK_DB/k8s_logs/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 20480
+frozenTimePeriodInSecs = 2592000
+
+[itsi_im_metrics]
+homePath = $SPLUNK_DB/itsi_im_metrics/db
+coldPath = $SPLUNK_DB/itsi_im_metrics/colddb
+thawedPath = $SPLUNK_DB/itsi_im_metrics/thaweddb
+datatype = metric
+repFactor = auto
+maxTotalDataSizeMB = 20480
+frozenTimePeriodInSecs = 2592000
+
+[itsi_summary_metrics]
+homePath = $SPLUNK_DB/itsi_summary_metrics/db
+coldPath = $SPLUNK_DB/itsi_summary_metrics/colddb
+thawedPath = $SPLUNK_DB/itsi_summary_metrics/thaweddb
+datatype = metric
+repFactor = auto
+maxTotalDataSizeMB = 10240
+frozenTimePeriodInSecs = 7776000
+
+[itsi_summary]
+homePath = $SPLUNK_DB/itsi_summary/db
+coldPath = $SPLUNK_DB/itsi_summary/colddb
+thawedPath = $SPLUNK_DB/itsi_summary/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 10240
+frozenTimePeriodInSecs = 7776000
+
+[itsi_im_meta]
+homePath = $SPLUNK_DB/itsi_im_meta/db
+coldPath = $SPLUNK_DB/itsi_im_meta/colddb
+thawedPath = $SPLUNK_DB/itsi_im_meta/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 2048
+frozenTimePeriodInSecs = 2592000
+
+[itsi_tracked_alerts]
+homePath = $SPLUNK_DB/itsi_tracked_alerts/db
+coldPath = $SPLUNK_DB/itsi_tracked_alerts/colddb
+thawedPath = $SPLUNK_DB/itsi_tracked_alerts/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 5120
+frozenTimePeriodInSecs = 7776000
+
+[itsi_grouped_alerts]
+homePath = $SPLUNK_DB/itsi_grouped_alerts/db
+coldPath = $SPLUNK_DB/itsi_grouped_alerts/colddb
+thawedPath = $SPLUNK_DB/itsi_grouped_alerts/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 5120
+frozenTimePeriodInSecs = 7776000
+
+[itsi_notable_audit]
+homePath = $SPLUNK_DB/itsi_notable_audit/db
+coldPath = $SPLUNK_DB/itsi_notable_audit/colddb
+thawedPath = $SPLUNK_DB/itsi_notable_audit/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 5120
+frozenTimePeriodInSecs = 7776000
+
+[itsi_notable_archive]
+homePath = $SPLUNK_DB/itsi_notable_archive/db
+coldPath = $SPLUNK_DB/itsi_notable_archive/colddb
+thawedPath = $SPLUNK_DB/itsi_notable_archive/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 10240
+frozenTimePeriodInSecs = 15552000
+
+[itsi_import_objects]
+homePath = $SPLUNK_DB/itsi_import_objects/db
+coldPath = $SPLUNK_DB/itsi_import_objects/colddb
+thawedPath = $SPLUNK_DB/itsi_import_objects/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 2048
+frozenTimePeriodInSecs = 7776000
+
+[anomaly_detection]
+homePath = $SPLUNK_DB/anomaly_detection/db
+coldPath = $SPLUNK_DB/anomaly_detection/colddb
+thawedPath = $SPLUNK_DB/anomaly_detection/thaweddb
+repFactor = auto
+maxTotalDataSizeMB = 5120
+frozenTimePeriodInSecs = 2592000
 SPLUNK_EOF
 ```
 
@@ -469,6 +618,32 @@ sourcetype = syslog
 disabled = 0
 index = os_linux
 sourcetype = linux_secure
+
+# Host performance metrics for IT Essentials Work (itsi_im_metrics).
+# Flip disabled = 0 once Splunk_TA_nix is enabled in apps-manifest.yml and serverclass.conf.
+[script://$SPLUNK_HOME/etc/apps/Splunk_TA_nix/bin/cpu_metric.sh]
+disabled = 1
+interval = 60
+index = itsi_im_metrics
+sourcetype = cpu_metric
+
+[script://$SPLUNK_HOME/etc/apps/Splunk_TA_nix/bin/vmstat_metric.sh]
+disabled = 1
+interval = 60
+index = itsi_im_metrics
+sourcetype = vmstat_metric
+
+[script://$SPLUNK_HOME/etc/apps/Splunk_TA_nix/bin/df_metric.sh]
+disabled = 1
+interval = 300
+index = itsi_im_metrics
+sourcetype = df_metric
+
+[script://$SPLUNK_HOME/etc/apps/Splunk_TA_nix/bin/interfaces_metric.sh]
+disabled = 1
+interval = 60
+index = itsi_im_metrics
+sourcetype = interfaces_metric
 SPLUNK_EOF
 
 cat <<'SPLUNK_EOF' > apps/deployment-apps/org_windows_base_inputs/default/app.conf
@@ -512,6 +687,42 @@ start_from = oldest
 current_only = 0
 checkpointInterval = 5
 renderXml = true
+
+# Host performance metrics for IT Essentials Work (itsi_im_metrics).
+# Flip disabled = 0 once Splunk_TA_windows is enabled in apps-manifest.yml (including manager-apps)
+# and serverclass.conf so indexers transform PerfmonMetrics:* into metric data points.
+[perfmon://CPU]
+disabled = 1
+object = Processor
+counters = % Processor Time;% User Time;% Privileged Time;% Idle Time
+instances = *
+interval = 60
+mode = single
+useEnglishOnly = true
+index = itsi_im_metrics
+sourcetype = PerfmonMetrics:CPU
+
+[perfmon://Memory]
+disabled = 1
+object = Memory
+counters = Available Bytes;Available MBytes;Committed Bytes;% Committed Bytes In Use
+instances = *
+interval = 60
+mode = single
+useEnglishOnly = true
+index = itsi_im_metrics
+sourcetype = PerfmonMetrics:Memory
+
+[perfmon://LogicalDisk]
+disabled = 1
+object = LogicalDisk
+counters = % Free Space;Free Megabytes;Disk Reads/sec;Disk Writes/sec
+instances = *
+interval = 300
+mode = single
+useEnglishOnly = true
+index = itsi_im_metrics
+sourcetype = PerfmonMetrics:LogicalDisk
 SPLUNK_EOF
 
 cat <<'SPLUNK_EOF' > apps/deployment-apps/org_aws_inputs/default/app.conf
@@ -588,6 +799,36 @@ lowest_severity_to_store = info
 sync_since = 30
 SPLUNK_EOF
 
+cat <<'SPLUNK_EOF' > apps/deployment-apps/org_hf_hec_inputs/default/app.conf
+[install]
+is_configured = 1
+
+[ui]
+is_visible = 0
+label = Org Heavy Forwarder HEC inputs
+
+[launcher]
+author = Splunk lab
+version = 0.1.0
+description = Enables HTTP Event Collector (:8088) on Heavy Forwarders for OpenTelemetry and Kubernetes telemetry.
+SPLUNK_EOF
+
+cat <<'SPLUNK_EOF' > apps/deployment-apps/org_hf_hec_inputs/default/inputs.conf
+# Placeholder reference for static validation; rendered dynamically with vault_hec_otel_token
+# onto the Deployment Server by playbooks/deliver-apps.yml (never commit real HEC tokens).
+
+[http]
+disabled = 0
+port = 8088
+enableSSL = 1
+
+[http://otel_collector]
+disabled = 0
+token = 00000000-0000-0000-0000-000000000000
+index = k8s_logs
+indexes = k8s_logs,itsi_im_metrics,lab_events
+SPLUNK_EOF
+
 cat <<'SPLUNK_EOF' > deployment-server/serverclass.conf
 # Which forwarders (Universal and Heavy) get which apps. Installed on the deployment server
 # by playbooks/deliver-apps.yml. Every app named here must exist in apps/deployment-apps/
@@ -610,6 +851,7 @@ machineTypesFilter = linux-x86_64
 
 [serverClass:heavy_forwarders:app:org_aws_inputs]
 [serverClass:heavy_forwarders:app:org_tenable_inputs]
+[serverClass:heavy_forwarders:app:org_hf_hec_inputs]
 # Uncomment after dropping the Splunkbase archives into shared-vendor/apps/ and apps-manifest.yml:
 # [serverClass:heavy_forwarders:app:Splunk_TA_aws]
 # [serverClass:heavy_forwarders:app:TA-tenable]
@@ -870,6 +1112,31 @@ cat <<'SPLUNK_EOF' > apps/shcluster-apps/org_search_base/default/data/ui/views/i
       <table>
         <search>
           <query><![CDATA[index=_internal source=*scheduler.log status IN (skipped, continued, deferred) OR (status=completed run_time>60) | stats count max(run_time) AS max_run_sec BY app savedsearch_name status | eval max_run_sec=round(max_run_sec, 1) | sort - count]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Splunk Stack TLS Certificate Health (_internal)</title>
+      <table>
+        <search>
+          <query><![CDATA[index=_internal sourcetype=splunkd (component IN (CertificateData, SSLCommon, X509Verify) OR ("certificate" AND ("expire" OR "expiring" OR "expired" OR "invalid"))) | stats count latest(_time) AS last_seen latest(log_level) AS level latest(message) AS latest_message BY host component | eval last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S") | sort level host]]></query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+    <panel>
+      <title>OTel Endpoint Uptime &amp; TLS Certificate Expiry (itsi_im_metrics)</title>
+      <table>
+        <search>
+          <query><![CDATA[| mstats latest("tlscheck.time_left") AS tls_sec latest("httpcheck.tls.cert_remaining") AS http_sec avg("httpcheck.duration") AS avg_ms WHERE index=itsi_im_metrics BY "http.url" "server.address" "net.peer.name" fillnull_value="-" | eval endpoint=case('http.url'!="-", 'http.url', 'server.address'!="-", 'server.address', 1==1, 'net.peer.name'), cert_days_left=round(coalesce(tls_sec, http_sec)/86400, 1), avg_ms=round(avg_ms, 1) | table endpoint avg_ms cert_days_left | sort cert_days_left]]></query>
           <earliest>$time_range.earliest$</earliest>
           <latest>$time_range.latest$</latest>
         </search>
@@ -1192,9 +1459,26 @@ shc_replication_factor: 2
 # Ports (must match the AWS security groups in docs/STACK_SPEC.md)
 splunk_mgmt_port: 8089
 splunk_web_port: 8000
+splunk_hec_port: 8088
 splunk_receiving_port: 9997
 splunk_replication_port: 9887
 splunk_kvstore_port: 8191
+
+# Search Head Java runtime (required by IT Essentials Work / ITSI rules & anomaly engine)
+search_head_openjdk_package: java-17-openjdk-headless
+
+# Central OpenTelemetry synthetic & TLS certificate expiry probe on hf01 (used when otel_collector_rpm is pinned).
+# Override target lists in /etc/splunk-lab/inventory/group_vars/all/env.yml with real VPC & Splunk URLs.
+otel_probe_interval: 60s
+otel_http_check_targets:
+  - endpoint: "https://127.0.0.1:8089/services/server/health/splunkd"
+    method: GET
+    insecure_skip_verify: true
+otel_tls_check_targets:
+  - endpoint: "127.0.0.1:8089"
+    insecure_skip_verify: true
+  - endpoint: "127.0.0.1:8088"
+    insecure_skip_verify: true
 
 # Mapping to splunk/ansible-role-for-splunk (v2.2.0)
 splunk_install_path: /opt
@@ -1259,6 +1543,67 @@ clientName = {{ clientName | default(inventory_hostname) }}
 [target-broker:deploymentServer]
 targetUri = {{ groups['deployment_server'][0] }}:{{ splunk_mgmt_port }}
 SPLUNK_EOF
+
+cat <<'SPLUNK_EOF' > playbooks/templates/hf-hec-inputs.conf.j2
+# Managed by Ansible (playbooks/deliver-apps.yml) — do not edit by hand on the Deployment Server.
+[http]
+disabled = 0
+port = {{ splunk_hec_port }}
+enableSSL = 1
+
+[http://otel_collector]
+disabled = 0
+token = {{ vault_hec_otel_token }}
+index = k8s_logs
+indexes = k8s_logs,itsi_im_metrics,lab_events
+SPLUNK_EOF
+
+cat <<'SPLUNK_EOF' > playbooks/templates/otel-hf-config.yaml.j2
+# Managed by Ansible (playbooks/site.yml --tags otel).
+# Runs http_check and tls_check synthetic & X.509 expiry probes from hf01 and ships metrics
+# to local Heavy Forwarder HEC (:{{ splunk_hec_port }}) -> idx01-idx02 (itsi_im_metrics).
+receivers:
+  http_check:
+    collection_interval: {{ otel_probe_interval }}
+    metrics:
+      httpcheck.tls.cert_remaining:
+        enabled: true
+    targets:
+{% for t in otel_http_check_targets %}
+      - endpoint: "{{ t.endpoint }}"
+        method: "{{ t.method | default('GET') }}"
+        tls:
+          insecure_skip_verify: {{ (t.insecure_skip_verify | default(true)) | lower }}
+{% endfor %}
+  tls_check:
+    collection_interval: {{ otel_probe_interval }}
+    targets:
+{% for t in otel_tls_check_targets %}
+      - endpoint: "{{ t.endpoint }}"
+        tls:
+          insecure_skip_verify: {{ (t.insecure_skip_verify | default(true)) | lower }}
+{% endfor %}
+
+processors:
+  batch:
+
+exporters:
+  splunk_hec:
+    token: "${SPLUNK_HEC_TOKEN}"
+    endpoint: "https://127.0.0.1:{{ splunk_hec_port }}/services/collector"
+    source: "otel:synthetic_probe"
+    sourcetype: "otel:metrics"
+    index: "itsi_im_metrics"
+    tls:
+      insecure_skip_verify: true
+
+service:
+  pipelines:
+    metrics:
+      receivers: [http_check, tls_check]
+      processors: [batch]
+      exporters: [splunk_hec]
+SPLUNK_EOF
 ```
 
 **Ansible Playbooks (`site.yml`, `deliver-apps.yml`, `forwarders.yml`, `verify.yml`):**
@@ -1275,7 +1620,7 @@ cat <<'SPLUNK_EOF' > playbooks/site.yml
 #     SHC and dedicated DS plays activate automatically.
 #
 # Run all tiers at once OR tier-by-tier via --tags:
-#   preflight -> prereqs -> lm -> cm -> idx -> shc_deployer -> sh -> ds -> hf -> mc -> apps
+#   preflight -> prereqs -> lm -> cm -> idx -> shc_deployer -> sh -> ds -> hf -> mc -> apps -> otel
 
 - name: Preflight - required settings, secrets, and package pins
   hosts: management_server
@@ -1292,6 +1637,8 @@ cat <<'SPLUNK_EOF' > playbooks/site.yml
           - vault_splunk_admin_password != "CHANGE_ME"
           - vault_idxc_pass4symmkey != "CHANGE_ME"
           - vault_ds_pass4symmkey != "CHANGE_ME"
+          - vault_hec_otel_token is defined
+          - vault_hec_otel_token != "CHANGE_ME"
         fail_msg: >-
           Fill in {{ splunk_lab_secrets_file }} on this server first
           (template: docs/secrets.example.yml).
@@ -1315,6 +1662,16 @@ cat <<'SPLUNK_EOF' > playbooks/site.yml
         fail_msg: >-
           Pin splunk_enterprise_version and a Linux .tgz splunk_package in versions.yml
           (ansible-role-for-splunk installs from .tgz, not .rpm).
+
+    - name: Optional OpenTelemetry Collector RPM pin is valid when enabled
+      ansible.builtin.assert:
+        that:
+          - otel_collector_version | length > 0
+          - otel_collector_rpm is match('.*\.rpm$')
+        fail_msg: >-
+          Set both otel_collector_version and a .rpm otel_collector_rpm in versions.yml
+          (or leave all otel_collector_* keys blank to skip).
+      when: (otel_collector_rpm | default('') | length) > 0
 
 - name: "0. OS prerequisites on all Splunk Enterprise servers"
   hosts: splunk_enterprise
@@ -1471,6 +1828,12 @@ cat <<'SPLUNK_EOF' > playbooks/site.yml
     splunk_license_group: Peer
     splunk_package_version: "{{ splunk_enterprise_version }}"
   tasks:
+    - name: Install OpenJDK on search head(s) for IT Essentials Work
+      ansible.builtin.package:
+        name: "{{ search_head_openjdk_package }}"
+        state: present
+      become: true
+
     - name: Install and start Splunk Enterprise on search head(s)
       ansible.builtin.include_role:
         name: splunk
@@ -1673,6 +2036,75 @@ cat <<'SPLUNK_EOF' > playbooks/site.yml
 - name: "9. Deliver Git-managed and bundled apps and push cluster bundles"
   ansible.builtin.import_playbook: deliver-apps.yml
   tags: [apps]
+
+- name: "10. Optional central OpenTelemetry synthetic & TLS probe on heavy forwarder(s)"
+  hosts: heavy_forwarders
+  tags: [otel]
+  become: true
+  vars_files:
+    - "{{ splunk_lab_secrets_file }}"
+    - ../versions.yml
+  tasks:
+    - name: Copy bundled splunk-otel-collector RPM to heavy forwarder
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../vendor/otel/{{ otel_collector_rpm }}"
+        dest: "/tmp/{{ otel_collector_rpm }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: (otel_collector_rpm | default('') | length) > 0
+
+    - name: Install splunk-otel-collector offline from local RPM
+      ansible.builtin.dnf:
+        name: "/tmp/{{ otel_collector_rpm }}"
+        state: present
+        disable_gpg_check: true
+      when: (otel_collector_rpm | default('') | length) > 0
+
+    - name: Ensure /etc/otel/collector directory exists
+      ansible.builtin.file:
+        path: /etc/otel/collector
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: (otel_collector_rpm | default('') | length) > 0
+
+    - name: Render central synthetic & TLS probe configuration on heavy forwarder
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/otel-hf-config.yaml.j2"
+        dest: /etc/otel/collector/otel-hf-config.yaml
+        owner: root
+        group: root
+        mode: "0644"
+      when: (otel_collector_rpm | default('') | length) > 0
+      notify: Restart splunk-otel-collector
+
+    - name: Configure splunk-otel-collector systemd environment file
+      ansible.builtin.copy:
+        dest: /etc/otel/collector/splunk-otel-collector.conf
+        owner: root
+        group: splunk-otel-collector
+        mode: "0640"
+        content: |
+          SPLUNK_CONFIG=/etc/otel/collector/otel-hf-config.yaml
+          SPLUNK_HEC_TOKEN={{ vault_hec_otel_token }}
+      when: (otel_collector_rpm | default('') | length) > 0
+      no_log: true
+      notify: Restart splunk-otel-collector
+
+    - name: Enable and start splunk-otel-collector systemd service
+      ansible.builtin.systemd:
+        name: splunk-otel-collector
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: (otel_collector_rpm | default('') | length) > 0
+  handlers:
+    - name: Restart splunk-otel-collector
+      ansible.builtin.systemd:
+        name: splunk-otel-collector
+        state: restarted
 SPLUNK_EOF
 
 cat <<'SPLUNK_EOF' > playbooks/deliver-apps.yml
@@ -1845,6 +2277,7 @@ cat <<'SPLUNK_EOF' > playbooks/deliver-apps.yml
         recursive: true
         rsync_opts:
           - "--exclude=org_all_forwarder_outputs/default/outputs.conf"
+          - "--exclude=org_hf_hec_inputs/default/inputs.conf"
           - "--chown={{ splunk_os_user }}:{{ splunk_os_user }}"
           - "--chmod=Du=rwx,Dg=rx,Do=,Fu=rw,Fg=r,Fo="
       register: ds_apps
@@ -1856,6 +2289,15 @@ cat <<'SPLUNK_EOF' > playbooks/deliver-apps.yml
         group: "{{ splunk_os_user }}"
         mode: "0640"
       register: ds_outputs
+    - name: Render Heavy Forwarder HEC inputs.conf with vaulted token
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/hf-hec-inputs.conf.j2"
+        dest: "{{ splunk_home }}/etc/deployment-apps/org_hf_hec_inputs/default/inputs.conf"
+        owner: "{{ splunk_os_user }}"
+        group: "{{ splunk_os_user }}"
+        mode: "0640"
+      register: ds_hec
+      no_log: true
     - name: Copy serverclass.conf
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../deployment-server/serverclass.conf"
@@ -1869,7 +2311,7 @@ cat <<'SPLUNK_EOF' > playbooks/deliver-apps.yml
         {{ splunk_home }}/bin/splunk reload deploy-server
         -auth {{ splunk_admin_user }}:{{ vault_splunk_admin_password }}
       become_user: "{{ splunk_os_user }}"
-      when: ds_apps.changed or ds_outputs.changed or ds_classes.changed
+      when: ds_apps.changed or ds_outputs.changed or ds_hec.changed or ds_classes.changed
       changed_when: true
       no_log: true
 SPLUNK_EOF
@@ -2202,9 +2644,21 @@ cat <<'SPLUNK_EOF' > playbooks/verify.yml
       ansible.builtin.debug:
         msg: "{{ ds_clients.stdout_lines | select('search', 'hostname|clientName|applications|Total') | list }}"
 
-- name: Verify Heavy Forwarder connectivity to Indexers
+- name: Verify Heavy Forwarder HEC, OTel probe, and connectivity to Indexers
   hosts: heavy_forwarders
+  vars_files:
+    - ../versions.yml
   tasks:
+    - name: Verify Heavy Forwarder HEC port is listening
+      ansible.builtin.wait_for:
+        port: "{{ splunk_hec_port }}"
+        timeout: 15
+
+    - name: Check splunk-otel-collector service status when pinned
+      ansible.builtin.command: systemctl is-active splunk-otel-collector
+      changed_when: false
+      when: (otel_collector_rpm | default('') | length) > 0
+
     - name: Check TCP connectivity from Heavy Forwarder to each indexer on receiving port
       ansible.builtin.wait_for:
         host: "{{ item }}"
@@ -2223,7 +2677,8 @@ cat <<'SPLUNK_EOF' > scripts/stage-vendor-apps.py
 Subcommands:
   check [--require-pinned]   Copy from SPLUNK_LAB_VENDOR_DIR/apps/ and verify SHA-256.
   unpack <release_root>      Unpack verified archives into <release_root>/apps/<target>/
-                             (stripping any stray local/ directory).
+                             (stripping any stray local/ directory; supports single-folder
+                             TAs and `bundle: true` multi-folder archives like ITE Work).
 """
 import hashlib
 import os
@@ -2233,6 +2688,7 @@ import tarfile
 from pathlib import Path
 
 VALID_TARGETS = {"all-servers", "manager-apps", "shcluster-apps", "deployment-apps"}
+LIST_KEYS = {"targets", "exclude_dirs"}
 
 
 def load_manifest(manifest_path: Path) -> list:
@@ -2251,37 +2707,47 @@ def load_manifest(manifest_path: Path) -> list:
     return apps
 
 
+def _parse_bool_or_str(raw_val: str):
+    cleaned = raw_val.strip().strip('"').strip("'")
+    if cleaned.lower() == "true":
+        return True
+    if cleaned.lower() == "false":
+        return False
+    return cleaned
+
+
 def _parse_simple_manifest(manifest_path: Path) -> list:
     """Minimal fallback parser for apps-manifest.yml when PyYAML is not installed."""
     apps = []
     current = None
-    in_targets = False
+    active_list_key = None
     for raw in manifest_path.read_text().splitlines():
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip() or line.strip() in ("---", "splunkbase_apps:", "splunkbase_apps: []"):
             continue
         stripped = line.strip()
         if stripped.startswith("- ") and ":" in stripped:
-            current = {"targets": []}
+            current = {"targets": [], "exclude_dirs": []}
             apps.append(current)
-            in_targets = False
+            active_list_key = None
             key, val = stripped[2:].split(":", 1)
-            current[key.strip()] = val.strip().strip('"').strip("'")
-        elif current is not None and stripped.startswith("- ") and in_targets:
-            current["targets"].append(stripped[2:].strip().strip('"').strip("'"))
+            current[key.strip()] = _parse_bool_or_str(val)
+        elif current is not None and stripped.startswith("- ") and active_list_key:
+            current[active_list_key].append(stripped[2:].strip().strip('"').strip("'"))
         elif current is not None and ":" in stripped:
             key, val = stripped.split(":", 1)
             key = key.strip()
             val = val.strip()
-            if key == "targets":
-                in_targets = True
+            if key in LIST_KEYS:
+                current.setdefault(key, [])
+                active_list_key = key
                 if val.startswith("[") and val.endswith("]"):
                     items = [v.strip().strip('"').strip("'") for v in val[1:-1].split(",") if v.strip()]
-                    current["targets"] = items
-                    in_targets = False
+                    current[key] = items
+                    active_list_key = None
             else:
-                in_targets = False
-                current[key] = val.strip('"').strip("'")
+                active_list_key = None
+                current[key] = _parse_bool_or_str(val)
     return apps
 
 
@@ -2306,9 +2772,9 @@ def cmd_check(root: Path, require_pinned: bool = False) -> int:
     problems = 0
 
     for entry in apps:
-        name = entry.get("name", "").strip()
-        archive = entry.get("archive", "").strip()
-        expected = entry.get("sha256", "").strip()
+        name = str(entry.get("name", "")).strip()
+        archive = str(entry.get("archive", "")).strip()
+        expected = str(entry.get("sha256", "")).strip()
         targets = entry.get("targets") or []
 
         if not name or not archive or not targets:
@@ -2342,7 +2808,8 @@ def cmd_check(root: Path, require_pinned: bool = False) -> int:
             print(f"UNPINNED    apps/{archive}  sha256: {actual}  (copy into apps-manifest.yml for {name})")
             problems += 1
         elif actual == expected:
-            print(f"OK          apps/{archive} ({name} -> {', '.join(targets)})")
+            mode = "bundle" if entry.get("bundle") else "app"
+            print(f"OK          apps/{archive} ({name} [{mode}] -> {', '.join(targets)})")
         else:
             print(f"MISMATCH    apps/{archive} (expected {expected}, got {actual})")
             problems += 1
@@ -2356,13 +2823,22 @@ def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
     dest_resolved = dest.resolve()
     for member in tar.getmembers():
         if member.isdev() or member.issym() or member.islnk():
-            # Allow relative symlinks only if they stay inside dest
             if member.issym() and os.path.isabs(member.linkname):
                 raise ValueError(f"Refusing absolute symlink in archive: {member.name} -> {member.linkname}")
         target_path = (dest / member.name).resolve()
         if not str(target_path).startswith(str(dest_resolved) + os.sep) and target_path != dest_resolved:
             raise ValueError(f"Refusing path traversal in archive: {member.name}")
-    tar.extractall(path=dest)
+    if hasattr(tarfile, "data_filter"):
+        tar.extractall(path=dest, filter="fully_trusted")
+    else:
+        tar.extractall(path=dest)
+
+
+def _strip_local(app_dir: Path, label: str) -> None:
+    local_dir = app_dir / "local"
+    if local_dir.is_dir():
+        shutil.rmtree(local_dir)
+        print(f"   Stripped local/ from {label}")
 
 
 def cmd_unpack(release_root: Path) -> int:
@@ -2374,9 +2850,11 @@ def cmd_unpack(release_root: Path) -> int:
 
     vendor_apps = release_root / "vendor" / "apps"
     for entry in apps:
-        name = entry["name"].strip()
-        archive = entry["archive"].strip()
+        name = str(entry["name"]).strip()
+        archive = str(entry["archive"]).strip()
         targets = entry["targets"]
+        is_bundle = bool(entry.get("bundle", False))
+        exclude_dirs = set(entry.get("exclude_dirs") or [])
         archive_path = vendor_apps / archive
         if not archive_path.is_file():
             print(f"ERROR: Missing bundled app archive: {archive_path}", file=sys.stderr)
@@ -2388,23 +2866,41 @@ def cmd_unpack(release_root: Path) -> int:
                 return 1
             tier_dir = release_root / "apps" / target
             tier_dir.mkdir(parents=True, exist_ok=True)
-            app_dir = tier_dir / name
-            if app_dir.exists():
-                shutil.rmtree(app_dir)
+            tmp_dir = tier_dir / f".unpack_tmp_{name}"
+            if tmp_dir.exists():
+                shutil.rmtree(tmp_dir)
+            tmp_dir.mkdir(parents=True, exist_ok=True)
 
-            with tarfile.open(archive_path, "r:*") as tar:
-                _safe_extract(tar, tier_dir)
+            try:
+                with tarfile.open(archive_path, "r:*") as tar:
+                    _safe_extract(tar, tmp_dir)
 
-            if not app_dir.is_dir():
-                print(f"ERROR: Archive {archive} did not unpack expected directory '{name}' in {tier_dir}",
-                      file=sys.stderr)
-                return 1
+                if not (tmp_dir / name).is_dir():
+                    print(
+                        f"ERROR: Archive {archive} did not unpack expected directory '{name}'",
+                        file=sys.stderr,
+                    )
+                    return 1
 
-            local_dir = app_dir / "local"
-            if local_dir.is_dir():
-                shutil.rmtree(local_dir)
-                print(f"   Stripped local/ from {target}/{name}")
-            print(f"   Unpacked {archive} -> apps/{target}/{name}")
+                if is_bundle:
+                    candidates = sorted(
+                        p for p in tmp_dir.iterdir()
+                        if p.is_dir() and not p.name.startswith(".") and p.name not in exclude_dirs
+                    )
+                else:
+                    candidates = [tmp_dir / name]
+
+                for src_dir in candidates:
+                    dest_dir = tier_dir / src_dir.name
+                    if dest_dir.exists():
+                        shutil.rmtree(dest_dir)
+                    shutil.move(str(src_dir), str(dest_dir))
+                    _strip_local(dest_dir, f"{target}/{dest_dir.name}")
+                unpacked_names = ", ".join(p.name for p in candidates)
+                print(f"   Unpacked {archive} -> apps/{target}/ ({{{unpacked_names}}})")
+            finally:
+                if tmp_dir.exists():
+                    shutil.rmtree(tmp_dir)
 
     return 0
 
@@ -2491,6 +2987,12 @@ for path, cfg in parsed.items():
             if index and index not in defined_indexes:
                 errors.append(f"{path.relative_to(root)} [{section}]: index '{index}' "
                               "is not defined in apps/manager-apps")
+            indexes_csv = cfg[section].get("indexes")
+            if indexes_csv:
+                for item in (i.strip() for i in indexes_csv.split(",") if i.strip()):
+                    if item not in defined_indexes:
+                        errors.append(f"{path.relative_to(root)} [{section}]: HEC allowed index '{item}' "
+                                      "is not defined in apps/manager-apps")
 
 manifest_deployment_apps = set()
 manifest_path = root / "apps-manifest.yml"
@@ -2686,8 +3188,8 @@ for d in apps/*/*; do .venv-appinspect/bin/splunk-appinspect inspect "$d" --incl
 ```bash
 cd "$STAGE"
 
-# Verify all versions.yml pins are filled and match vendor/splunk/
-empty="$(grep -E '^[a-z_]+: ""' versions.yml | grep -v '_url:' | cut -d: -f1 | tr '\n' ' ' || true)"
+# Verify all mandatory versions.yml pins are filled and match vendor/splunk/ (plus optional vendor/otel/)
+empty="$(grep -E '^[a-z_]+: ""' versions.yml | grep -vE '(_url:|^otel_collector_)' | cut -d: -f1 | tr '\n' ' ' || true)"
 [ -z "$empty" ] || { echo "Unpinned in versions.yml: $empty"; exit 1; }
 python3 - <<'PY'
 import hashlib, re, sys
@@ -2701,6 +3203,18 @@ for k in ("splunk_package", "uf_linux_package", "uf_windows_package", "uf_macos_
     exp = val(f"{k}_sha256")
     assert got == exp, f"SHA256 mismatch for {p}: {got} != {exp}"
     print(f"OK  {p}")
+otel_rpm = val("otel_collector_rpm")
+otel_ver = val("otel_collector_version")
+otel_sha = val("otel_collector_rpm_sha256")
+if otel_rpm or otel_ver or otel_sha:
+    assert otel_rpm and otel_ver and otel_sha, "Set all 3 otel_collector_{version,rpm,rpm_sha256} or leave all blank"
+    p = Path("vendor/otel") / otel_rpm
+    assert p.is_file(), f"Missing {p}"
+    got = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert got == otel_sha, f"SHA256 mismatch for {p}: {got} != {otel_sha}"
+    print(f"OK  {p} (v{otel_ver})")
+else:
+    print("SKIP vendor/otel (optional; left blank)")
 PY
 
 # Assemble dist/<release>.tar.gz + .sha256 + install-release.sh
@@ -2717,9 +3231,10 @@ for item in ansible.cfg versions.yml apps-manifest.yml apps bootstrap collection
 done
 rm -rf "$OUT/scripts/__pycache__"
 
-mkdir -p "$OUT/vendor/splunk" "$OUT/vendor/apps" "$OUT/vendor/ansible" "$OUT/vendor/collections"
+mkdir -p "$OUT/vendor/splunk" "$OUT/vendor/apps" "$OUT/vendor/otel" "$OUT/vendor/ansible" "$OUT/vendor/collections"
 cp -R vendor/splunk/. "$OUT/vendor/splunk/"
 [ -n "$(ls -A vendor/apps 2>/dev/null || true)" ] && cp -R vendor/apps/. "$OUT/vendor/apps/"
+[ -n "$(ls -A vendor/otel 2>/dev/null || true)" ] && cp -R vendor/otel/. "$OUT/vendor/otel/"
 cp vendor/ansible/*.tar "$OUT/vendor/ansible/"
 cp -R vendor/collections/. "$OUT/vendor/collections/"
 cp scripts/install-release.sh dist/install-release.sh
@@ -2761,8 +3276,9 @@ for h in mgmt01 cm01 idx01 idx02 sh01 hf01; do
 done
 ```
 
-Required AWS Security Group ports before continuing:
-`22` (mgmt→all), `8000` (users→`sh01`,`mgmt01`), `8089` (all nodes+UFs→all Splunk), `9997` (`hf01`+UFs+non-indexers→`idx*`), `9887` (`idx*`↔`idx*`), `8191` (`sh*`↔`sh*`), `443` (`hf01`→S3/SQS/STS VPC endpoints & Tenable; mgmt→S3 & Red Hat repos).
+Required AWS EC2 sizing & Security Group ports before continuing:
+- **Search Head (`sh01`) sizing:** Provision **`8–16 vCPU / 16–32 GB RAM`** upfront so IT Essentials Work + Content Packs coexist comfortably with `Splunk_SA_CIM` and `Splunk_Security_Essentials` without requiring a later EC2 stop/resize window.
+- **Security Group ports:** `22` (mgmt→all), `8000` (users + `hf01` OTel probe→`sh01`,`mgmt01`), `8088` (future VPC K8s nodes / OTel collectors→`hf01` HEC), `8089` (all nodes+UFs+mgmt→all Splunk), `9997` (`hf01`+UFs+non-indexers→`idx*`), `9887` (`idx*`↔`idx*`), `8191` (`sh*`↔`sh*`), `443` (`hf01`→S3/SQS/STS VPC endpoints & Tenable; mgmt + `sh01`→Red Hat repos; mgmt→S3).
 
 ### 3.2 Pull Bundle from S3
 
@@ -2781,11 +3297,13 @@ aws s3 cp "s3://<bucket>/releases/install-release.sh" .
 ```bash
 sudo install -d -m 0750 -o root -g wheel /etc/splunk-lab/inventory/group_vars/all
 
-# 1. Secrets file (replace every CHANGE_ME, then encrypt with ansible-vault)
+# 1. Secrets file (generate a fresh UUID for vault_hec_otel_token, replace every CHANGE_ME, then encrypt)
+uuidgen | tr '[:upper:]' '[:lower:]'
 sudo tee /etc/splunk-lab/vault.yml >/dev/null <<'EOF'
 vault_splunk_admin_password: "CHANGE_ME"
 vault_idxc_pass4symmkey: "CHANGE_ME"
 vault_ds_pass4symmkey: "CHANGE_ME"
+vault_hec_otel_token: "CHANGE_ME"
 vault_shc_pass4symmkey: "CHANGE_ME"
 EOF
 sudo vi /etc/splunk-lab/vault.yml
@@ -2853,12 +3371,37 @@ all:
 EOF
 sudo vi /etc/splunk-lab/inventory/hosts.yml
 
-# 3. AWS environment overrides
+# 3. AWS environment overrides & central OTel synthetic / TLS expiry probe targets
 sudo tee /etc/splunk-lab/inventory/group_vars/all/env.yml >/dev/null <<'EOF'
 ---
 use_tuned_thp: true
 # splunk_db_path: /data/splunk
 # splunk_lm_license_group: Enterprise
+
+# Uncomment and customize when otel_collector_rpm is pinned (probes both VPC services & Splunk TLS ports):
+# otel_http_check_targets:
+#   - endpoint: "https://sh01.aws.internal:8000/en-US/account/login"
+#     method: GET
+#     insecure_skip_verify: true
+#   - endpoint: "https://mgmt01.aws.internal:8000/en-US/account/login"
+#     method: GET
+#     insecure_skip_verify: true
+#   - endpoint: "https://internal-app.aws.internal/healthz"
+#     method: GET
+#     insecure_skip_verify: true
+# otel_tls_check_targets:
+#   - endpoint: "mgmt01.aws.internal:8089"
+#     insecure_skip_verify: true
+#   - endpoint: "cm01.aws.internal:8089"
+#     insecure_skip_verify: true
+#   - endpoint: "idx01.aws.internal:8089"
+#     insecure_skip_verify: true
+#   - endpoint: "idx02.aws.internal:8089"
+#     insecure_skip_verify: true
+#   - endpoint: "sh01.aws.internal:8089"
+#     insecure_skip_verify: true
+#   - endpoint: "hf01.aws.internal:8088"
+#     insecure_skip_verify: true
 EOF
 ```
 
@@ -2930,14 +3473,14 @@ ssh ec2-user@idx01.aws.internal 'cat /sys/kernel/mm/transparent_hugepage/enabled
 
 ### 4.5 Tier 4 — Search Head (`sh01`) *(or SHC `shc_deployer` + 3 SHs if populated)*
 
-Installs Splunk Enterprise, peers to LM, links to Indexer Cluster (`mode = searchhead`).
+Installs OpenJDK 17 (`java-17-openjdk-headless` via `dnf` for IT Essentials Work), installs Splunk Enterprise, peers to LM, links to Indexer Cluster (`mode = searchhead`).
 
 ```bash
 ansible-playbook $INV playbooks/site.yml --tags shc_deployer,sh --check --diff
 ansible-playbook $INV playbooks/site.yml --tags shc_deployer,sh
 
-# Verify search head linked to IDXC on sh01:
-ssh ec2-user@sh01.aws.internal 'sudo -u splunk /opt/splunk/bin/splunk show cluster-status'
+# Verify OpenJDK + search head linked to IDXC on sh01:
+ssh ec2-user@sh01.aws.internal 'java -version && sudo -u splunk /opt/splunk/bin/splunk show cluster-status'
 ```
 
 ### 4.6 Tier 5 — Deployment Server (`mgmt01` or dedicated `ds01`)
@@ -2971,21 +3514,30 @@ ansible-playbook $INV playbooks/site.yml --tags mc
 ssh ec2-user@mgmt01.aws.internal 'sudo -u splunk /opt/splunk/bin/splunk list search-server'
 ```
 
-### 4.9 Tier 8 — Deliver Apps, Open Indexer Port `9997` & Push Cluster Bundles
+### 4.9 Tier 8 — Deliver Apps, Open Indexer Port `9997` / HF HEC `8088` & Push Cluster Bundles
 
-Delivers `org_offline_baseline`, `org_enterprise_forward_outputs` (`_internal`/`_audit` forwarding), `manager-apps` (`org_all_indexer_base` `[splunktcp://9997]` + `org_all_indexes` + `Splunk_TA_windows`/`Splunk_TA_nix` → `apply cluster-bundle`), `shcluster-apps` (dashboards + CIM + `lookup_editor` + SSE + TAs), and `deployment-apps` (dynamic `outputs.conf` + `serverclass.conf` → `reload deploy-server`).
+Delivers `org_offline_baseline`, `org_enterprise_forward_outputs` (`_internal`/`_audit` forwarding), `manager-apps` (`org_all_indexer_base` `[splunktcp://9997]` + `org_all_indexes` incl. `itsi_im_metrics`/`k8s_logs`/`itsi_*` + `Splunk_TA_windows`/`Splunk_TA_nix` → `apply cluster-bundle`), `shcluster-apps` (dashboards + CIM + `lookup_editor` + SSE + ITE Work + Content Packs + TAs), and `deployment-apps` (dynamic `outputs.conf` + vaulted `org_hf_hec_inputs` `:8088` + `serverclass.conf` → `reload deploy-server`).
 
 ```bash
 ansible-playbook $INV playbooks/deliver-apps.yml --check --diff
 ansible-playbook $INV playbooks/deliver-apps.yml
 ```
 
-### 4.10 Full Stack Smoke Verification
+### 4.10 Tier 9 — Optional Central OpenTelemetry Synthetic & TLS Expiry Probe (`hf01`)
+
+*(Automatically skipped if `otel_collector_rpm` was left blank in `versions.yml`.)* Installs the bundled `splunk-otel-collector` `.rpm` offline on `hf01` and starts `http_check` + `tls_check` probes shipping metrics into `https://127.0.0.1:8088/services/collector` → `itsi_im_metrics`.
+
+```bash
+ansible-playbook $INV playbooks/site.yml --tags otel
+```
+
+### 4.11 Full Stack Smoke Verification
 
 ```bash
 ansible-playbook $INV playbooks/verify.yml
 # Confirms: splunkd & :8089 on all 6 nodes, IDXC RF/SF + bundle status on cm01,
-# :9997 listening on idx01-idx02, DS clients on mgmt01, and hf01 -> idx*:9997 TCP reachability.
+# :9997 listening on idx01-idx02, DS clients on mgmt01, :8088 HEC + optional OTel service on hf01,
+# and hf01 -> idx*:9997 TCP reachability.
 ```
 
 ---
@@ -2993,7 +3545,7 @@ ansible-playbook $INV playbooks/verify.yml
 ## Stage 5 — Universal Forwarder Rollout (~100 Endpoints)
 
 1. Add hosts under `uf_linux`, `uf_windows` (with `ansible_connection: winrm`, `ansible_winrm_transport: ntlm`), and `uf_macos` in `/etc/splunk-lab/inventory/hosts.yml`.
-2. Preview and deploy (installs pinned packages from `/opt/splunk-lab/current/vendor/splunk/` — endpoints never need S3):
+2. Preview and deploy (installs pinned packages from `/opt/splunk-lab/current/vendor/splunk/` — endpoints never need S3, and no second OTel agent is needed on EC2 hosts):
 
 ```bash
 cd /opt/splunk-lab/current
@@ -3008,6 +3560,7 @@ ssh ec2-user@mgmt01.aws.internal 'sudo -u splunk /opt/splunk/bin/splunk list dep
    - `index=os_linux | stats count by host`
    - `index=os_windows | stats count by host`
    - `index=_internal | stats count by host` *(confirms all 6 Enterprise nodes forward `_internal`)*
+   - `| mstats count WHERE index=itsi_im_metrics BY metric_name` *(confirms OTel `httpcheck.*`/`tlscheck.*` and TA host metrics)*
 
 ---
 
@@ -3017,6 +3570,44 @@ ssh ec2-user@mgmt01.aws.internal 'sudo -u splunk /opt/splunk/bin/splunk list dep
 |---|---|---|
 | **AWS Ingestion (`Splunk_TA_aws`)** | AWS + MacBook re-bundle | Attach IAM Instance Profile (`sqs:*`, `s3:GetObject/ListBucket`, `kms:Decrypt`) to `hf01` + S3/SQS/STS VPC endpoints; set real SQS URLs & `disabled = 0` in `apps/deployment-apps/org_aws_inputs/default/inputs.conf` → re-bundle → `deliver-apps.yml` |
 | **Tenable Ingestion (`TA-tenable`)** | `hf01` UI + MacBook re-bundle | Configure `tenable_lab_account` API keys in `TA-tenable` on `hf01` (never put API keys in MacBook bundle); set `disabled = 0` in `org_tenable_inputs/default/inputs.conf` → re-bundle → `deliver-apps.yml` |
+| **EC2 Host Metrics (`Splunk_TA_nix` / `Splunk_TA_windows`)** | MacBook re-bundle | Once `Splunk_TA_nix` & `Splunk_TA_windows` are active in `apps-manifest.yml` & `serverclass.conf`, set `disabled = 0` on the metric stanzas in `org_linux_os_inputs` and `org_windows_base_inputs` → re-bundle → `deliver-apps.yml` (routes host metrics to `itsi_im_metrics`) |
+| **Enterprise & Splunk TLS Expiry / Uptime Probes** | RHEL 9 controller | Populate `otel_http_check_targets` (VPC apps + `sh01:8000`, `mgmt01:8000`) and `otel_tls_check_targets` (VPC TLS ports + Splunk `:8089`/`:8088`) in `/etc/splunk-lab/inventory/group_vars/all/env.yml`, then run `ansible-playbook $INV playbooks/site.yml --tags otel` |
+| **IT Essentials Work & Content Packs** | `sh01` UI | Open **IT Essentials Work** → **Configuration → Data Integrations / Content Library** → enable Unix/Linux & Windows Content Packs (reads directly from `itsi_im_metrics` + `os_linux`/`os_windows`) |
 | **CIM Indexing Scope (`Splunk_SA_CIM`)** | `sh01` UI | Apps → Manage Apps → Splunk Common Information Model → Set up → constrain `cim_*_indexes` macros to `os_linux, os_windows, aws_cloudtrail, aws_s3, tenable, assets`; enable Data Model Acceleration selectively |
 | **Unified Asset KVStore (`org_asset_management`)** | MacBook re-bundle | Once OS/AWS/Tenable data flows, set `disabled = 0` in `apps/shcluster-apps/org_asset_management/default/savedsearches.conf` → re-bundle → `deliver-apps.yml` |
 | **Enterprise License** | RHEL 9 controller | Place `.lic` file in role `files/`, set `splunk_lm_license_group: Enterprise` + `splunk_license_file` in `/etc/splunk-lab/inventory/group_vars/all/env.yml`, run `ansible-playbook $INV playbooks/site.yml --tags lm` |
+
+---
+
+## Stage 7 — Future VPC Kubernetes Onboarding (`signalfx/splunk-otel-collector-chart`)
+
+When Kubernetes workload clusters enter the isolated VPC, Splunk Enterprise stays on the 6 RHEL 9 EC2s above and Kubernetes ships container logs (`k8s_logs`) and cluster/node/pod metrics (`itsi_im_metrics`) straight to `hf01:8088`:
+
+1. **On your internet MacBook**, pull the pinned Helm chart and mirror the collector container image for ECR import:
+   ```bash
+   helm repo add splunk-otel-collector-chart https://signalfx.github.io/splunk-otel-collector-chart
+   helm repo update
+   helm pull splunk-otel-collector-chart/splunk-otel-collector
+   ```
+2. **Inside the isolated VPC**, push the collector image to private AWS ECR, ensure Security Groups allow the K8s node CIDR → `hf01:8088`, and deploy offline with `helm`:
+   ```yaml
+   # values-vpc-k8s.yaml (pass the same vault_hec_otel_token configured on hf01:8088)
+   clusterName: "vpc-k8s-01"
+   image:
+     otelcol:
+       repository: "<account>.dkr.ecr.<region>.amazonaws.com/splunk-otel-collector"
+       tag: "<pinned-app-version>"
+   splunkPlatform:
+     endpoint: "https://hf01.aws.internal:8088/services/collector"
+     token: "<vault_hec_otel_token>"
+     index: "k8s_logs"
+     metricsIndex: "itsi_im_metrics"
+     metricsEnabled: true
+     logsEnabled: true
+     insecureSkipVerify: true
+   logsEngine: "otel"
+   ```
+   ```bash
+   helm upgrade --install splunk-otel ./splunk-otel-collector-<chart-ver>.tgz \
+     --namespace splunk-otel --create-namespace -f values-vpc-k8s.yaml
+   ```
